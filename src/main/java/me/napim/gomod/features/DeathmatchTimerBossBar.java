@@ -1,16 +1,21 @@
 package me.napim.gomod.features;
 
+import me.napim.gomod.gui.GomodHudEditorGUI;
 import me.napim.gomod.util.GameContext;
 import net.minecraft.client.Minecraft;
-import net.minecraft.entity.boss.BossStatus;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.ScaledResolution;
+import net.minecraft.client.renderer.GlStateManager;
 import net.weavemc.loader.api.event.RenderGameOverlayEvent;
 import net.weavemc.loader.api.event.SubscribeEvent;
 
+import java.awt.Rectangle;
 import java.util.Locale;
 
 /**
- * Displays the Blitz Deathmatch {@code Game End: MM:SS} sidebar countdown on Minecraft's
- * Ender Dragon boss bar once remaining time reaches the configured threshold (default 30s).
+ * Displays the Blitz Deathmatch {@code Game End: MM:SS} sidebar countdown as a configurable
+ * Ender Dragon boss bar once remaining time reaches the configured threshold (default 30s),
+ * independent of Lunar Client's Bossbar module settings or vanilla {@code BossStatus}.
  */
 public final class DeathmatchTimerBossBar {
 
@@ -20,6 +25,9 @@ public final class DeathmatchTimerBossBar {
     private static final long URGENT_DECIMAL_THRESHOLD_MS = 10_000L;
     private static final long SAME_SECOND_LAG_CLAMP_MS = 950L;
     private static final int OWNED_STATUS_BAR_TIME = 5;
+    private static final int BOSS_BAR_WIDTH = 182;
+    private static final int BOSS_BAR_HEIGHT = 5;
+    private static final int BAR_OFFSET_Y = 10;
 
     private static final String COLOR_GOLD = "\u00a76";
     private static final String COLOR_YELLOW = "\u00a7e";
@@ -27,26 +35,30 @@ public final class DeathmatchTimerBossBar {
     private static final String COLOR_WHITE = "\u00a7f";
     private static final String FORMAT_BOLD = "\u00a7l";
 
+    private static final Gui DRAW_HELPER = new Gui() {};
+
     interface BossBarSink {
         void apply(String bossName, float healthScale, int statusBarTime, boolean hasColorModifier);
         void clear();
     }
 
-    private static final BossBarSink VANILLA_SINK = new BossBarSink() {
+    private static volatile String activeBossName;
+    private static volatile float activeHealthScale;
+    private static volatile boolean activeVisible;
+
+    private static final BossBarSink RENDER_SINK = new BossBarSink() {
         @Override
         public void apply(String bossName, float healthScale, int statusBarTime, boolean hasColorModifier) {
-            BossStatus.bossName = bossName;
-            BossStatus.healthScale = healthScale;
-            BossStatus.statusBarTime = statusBarTime;
-            BossStatus.hasColorModifier = hasColorModifier;
+            activeBossName = bossName;
+            activeHealthScale = healthScale;
+            activeVisible = bossName != null && statusBarTime > 0;
         }
 
         @Override
         public void clear() {
-            BossStatus.statusBarTime = 0;
-            BossStatus.bossName = null;
-            BossStatus.healthScale = 0.0F;
-            BossStatus.hasColorModifier = false;
+            activeVisible = false;
+            activeBossName = null;
+            activeHealthScale = 0.0F;
         }
     };
 
@@ -54,11 +66,13 @@ public final class DeathmatchTimerBossBar {
     private static boolean owningBossBar = false;
 
     @SubscribeEvent
-    public void onRenderOverlayPre(RenderGameOverlayEvent.Pre event) {
-        updateBossStatus(Minecraft.getMinecraft(), System.currentTimeMillis());
+    public void onRenderOverlayPost(RenderGameOverlayEvent.Post event) {
+        Minecraft mc = Minecraft.getMinecraft();
+        updateBossStatus(mc, System.currentTimeMillis());
+        renderForcedBossBar(mc);
     }
 
-    /** Keeps BossStatus clean on world unload, disconnect, or when overlay rendering is paused. */
+    /** Keeps BossBar state clean on world unload, disconnect, or when overlay rendering is paused. */
     public static void clientTick(Minecraft mc) {
         updateBossStatus(mc, System.currentTimeMillis());
     }
@@ -76,12 +90,68 @@ public final class DeathmatchTimerBossBar {
     private static void updateBossStatus(Minecraft mc, long nowMs) {
         if (mc == null || mc.theWorld == null || !ConfigManager.isDeathmatchTimerBossBarEnabled()) {
             TRACKER.reset();
-            clearOwnedBossBar(VANILLA_SINK);
+            clearOwnedBossBar(RENDER_SINK);
             return;
         }
         long parsedMs = GameContext.parseBlitzSidebarGameEndRemainingMs(mc);
         int thresholdSeconds = ConfigManager.getDeathmatchTimerBossBarThresholdSeconds();
-        updateFromParsedSidebar(mc.theWorld, true, parsedMs, thresholdSeconds, nowMs, VANILLA_SINK);
+        updateFromParsedSidebar(mc.theWorld, true, parsedMs, thresholdSeconds, nowMs, RENDER_SINK);
+    }
+
+    private static void renderForcedBossBar(Minecraft mc) {
+        String bossName = activeBossName;
+        if (!activeVisible || bossName == null || mc == null || mc.theWorld == null
+                || mc.thePlayer == null || mc.fontRendererObj == null
+                || mc.gameSettings == null || mc.gameSettings.hideGUI
+                || mc.currentScreen instanceof GomodHudEditorGUI) {
+            return;
+        }
+        drawBossBar(mc, bossName, activeHealthScale);
+    }
+
+    public static void renderHudEditorPreview(Minecraft mc) {
+        int thresholdSeconds = ConfigManager.getDeathmatchTimerBossBarThresholdSeconds();
+        long remainingMs = thresholdSeconds * 750L;
+        drawBossBar(mc, formatBossBarText(remainingMs), computeHealthScale(remainingMs, thresholdSeconds));
+    }
+
+    public static Rectangle getHudBounds(ScaledResolution resolution) {
+        int screenWidth = resolution.getScaledWidth();
+        int screenCenterX = screenWidth / 2;
+        int barHalfWidth = BOSS_BAR_WIDTH / 2;
+        int horizontalTravel = Math.max(0, screenCenterX - barHalfWidth);
+        int offsetX = Math.max(-horizontalTravel, Math.min(
+                screenWidth < BOSS_BAR_WIDTH ? 0 : screenWidth - screenCenterX - barHalfWidth,
+                ConfigManager.getDeathmatchTimerHudOffsetCenterX()));
+        int height = BAR_OFFSET_Y + BOSS_BAR_HEIGHT;
+        int top = Math.max(0, Math.min(resolution.getScaledHeight() - height, ConfigManager.getDeathmatchTimerHudPosY()));
+        return new Rectangle(screenCenterX + offsetX - barHalfWidth, top, BOSS_BAR_WIDTH, height);
+    }
+
+    private static void drawBossBar(Minecraft mc, String bossName, float healthScale) {
+        Rectangle bounds = getHudBounds(new ScaledResolution(mc));
+        int centerX = bounds.x + bounds.width / 2;
+        int barY = bounds.y + BAR_OFFSET_Y;
+        int fillW = Math.max(0, Math.min(BOSS_BAR_WIDTH,
+                (int) (healthScale * (float) (BOSS_BAR_WIDTH + 1))));
+
+        GlStateManager.pushMatrix();
+        GlStateManager.enableTexture2D();
+        GlStateManager.enableBlend();
+        GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+        GlStateManager.enableAlpha();
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+        mc.getTextureManager().bindTexture(Gui.icons);
+        DRAW_HELPER.drawTexturedModalRect(bounds.x, barY, 0, 74, BOSS_BAR_WIDTH, BOSS_BAR_HEIGHT);
+        DRAW_HELPER.drawTexturedModalRect(bounds.x, barY, 0, 74, BOSS_BAR_WIDTH, BOSS_BAR_HEIGHT);
+        if (fillW > 0) {
+            DRAW_HELPER.drawTexturedModalRect(bounds.x, barY, 0, 79, fillW, BOSS_BAR_HEIGHT);
+        }
+        int textX = centerX - mc.fontRendererObj.getStringWidth(bossName) / 2;
+        mc.fontRendererObj.drawStringWithShadow(bossName, textX, bounds.y, 0xFFFFFF);
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+        GlStateManager.disableBlend();
+        GlStateManager.popMatrix();
     }
 
     /**

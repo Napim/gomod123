@@ -18,6 +18,7 @@ import net.minecraft.network.play.server.S45PacketTitle;
 import net.minecraft.scoreboard.ScorePlayerTeam;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.world.World;
+import net.minecraft.world.WorldSettings;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -25,8 +26,11 @@ import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
@@ -40,6 +44,7 @@ public final class BlitzRouletteDebug {
     private static final long LIMIT_MS = 900000L;
     private static volatile Recording recording;
     private static volatile String lastReport = "none";
+    private static volatile List<String> lastSummary = Collections.emptyList();
     private static final ExecutorService WRITER = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "gomod-roulette-debug-save"); thread.setDaemon(true); return thread;
     });
@@ -69,6 +74,15 @@ public final class BlitzRouletteDebug {
         if (current == null) return "Roulette debug is off. Last report: " + lastReport;
         return "Roulette debug: " + current.elapsed() / 1000 + "s / 900s; " + current.trace.roundCount()
                 + " rolls, " + current.trace.winnerCount() + " confirmed winners. Last report: " + lastReport;
+    }
+
+    public static List<String> summaryLines() {
+        Recording current = recording;
+        if (current != null && current.trace.roundCount() > 0) {
+            return current.trace.latestRoundChatSummary();
+        }
+        if (!lastSummary.isEmpty()) return lastSummary;
+        return Collections.singletonList("No Roulette round captured yet. Run /roulettedebug start before Roulette begins.");
     }
 
     /** Called before gomod's shared PacketEvent handlers; copy text now, process it on client ticks. */
@@ -165,10 +179,36 @@ public final class BlitzRouletteDebug {
                 if (entity != null) { entities.put(entity.getUniqueID(), entity); entityOrder.put(entity.getUniqueID(), index); }
                 index++;
             }
-            int tabIndex = 0;
+            List<NetworkPlayerInfo> rawInfos = new ArrayList<NetworkPlayerInfo>();
             for (NetworkPlayerInfo info : mc.getNetHandler().getPlayerInfoMap()) {
+                if (info != null) rawInfos.add(info);
+            }
+            List<NetworkPlayerInfo> visualInfos = new ArrayList<NetworkPlayerInfo>(rawInfos);
+            Collections.sort(visualInfos, new Comparator<NetworkPlayerInfo>() {
+                @Override
+                public int compare(NetworkPlayerInfo a, NetworkPlayerInfo b) {
+                    boolean specA = a.getGameType() == WorldSettings.GameType.SPECTATOR;
+                    boolean specB = b.getGameType() == WorldSettings.GameType.SPECTATOR;
+                    if (specA != specB) return specA ? 1 : -1;
+                    ScorePlayerTeam teamA = a.getPlayerTeam();
+                    ScorePlayerTeam teamB = b.getPlayerTeam();
+                    String regA = teamA == null || teamA.getRegisteredName() == null ? "" : teamA.getRegisteredName();
+                    String regB = teamB == null || teamB.getRegisteredName() == null ? "" : teamB.getRegisteredName();
+                    int cmp = regA.compareTo(regB);
+                    if (cmp != 0) return cmp;
+                    GameProfile profA = RemoteDisguiseManager.getSourceProfile(a);
+                    GameProfile profB = RemoteDisguiseManager.getSourceProfile(b);
+                    String nameA = profA == null || profA.getName() == null ? "" : profA.getName();
+                    String nameB = profB == null || profB.getName() == null ? "" : profB.getName();
+                    return nameA.compareTo(nameB);
+                }
+            });
+            Map<NetworkPlayerInfo, Integer> visualIndexByInfo = new IdentityHashMap<NetworkPlayerInfo, Integer>();
+            for (int i = 0; i < visualInfos.size(); i++) visualIndexByInfo.put(visualInfos.get(i), i);
+            int tabIndex = 0;
+            for (NetworkPlayerInfo info : rawInfos) {
                 if (players.size() >= 128) { issue = "roster truncated at 128 rows"; break; }
-                GameProfile profile = info == null ? null : RemoteDisguiseManager.getSourceProfile(info);
+                GameProfile profile = RemoteDisguiseManager.getSourceProfile(info);
                 if (profile == null || profile.getName() == null) { issue = "one or more source profiles unavailable"; continue; }
                 String name = profile.getName(); UUID uuid = profile.getId();
                 Integer tracked = kills.get(name);
@@ -176,11 +216,15 @@ public final class BlitzRouletteDebug {
                     tracked = kills.get(alias); if (tracked != null) break;
                 }
                 EntityPlayer entity = entities.get(uuid);
-                String team = ScorePlayerTeam.formatPlayerName(info.getPlayerTeam(), name);
+                ScorePlayerTeam playerTeam = info.getPlayerTeam();
+                String teamName = playerTeam == null || playerTeam.getRegisteredName() == null ? "" : playerTeam.getRegisteredName();
+                String team = ScorePlayerTeam.formatPlayerName(playerTeam, name);
                 boolean dead = KillCounter.isPlayerDeadOrSpectatorFromTab(name) || (entity != null && entity.isDead);
+                Integer visualIndex = visualIndexByInfo.get(info);
                 players.add(new BlitzRouletteTrace.Player(name, uuid == null ? "unknown" : uuid.toString(),
                         info.getGameType() == null ? "unknown" : info.getGameType().name(), team, tracked, dead,
-                        tabIndex++, entityOrder.containsKey(uuid) ? entityOrder.get(uuid) : -1,
+                        tabIndex++, visualIndex == null ? -1 : visualIndex.intValue(), teamName,
+                        entityOrder.containsKey(uuid) ? entityOrder.get(uuid) : -1,
                         entity == null ? null : entity.getHealth()));
             }
         } catch (Throwable error) { issue = "partial snapshot: " + error.getClass().getSimpleName(); }
@@ -189,6 +233,10 @@ public final class BlitzRouletteDebug {
 
     private static void save(Recording current, String reason) {
         final String report = current.trace.report(current.environment, reason, current.elapsed(), current.dropped);
+        final List<String> summary = current.trace.roundCount() > 0
+                ? current.trace.latestRoundChatSummary()
+                : Collections.<String>emptyList();
+        if (!summary.isEmpty()) lastSummary = summary;
         WRITER.execute(() -> {
             try {
                 File directory = new File(GomodPaths.getGomod123Dir(), "debugall");
@@ -197,6 +245,9 @@ public final class BlitzRouletteDebug {
                         + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS").format(new Date()) + "_", ".log").toFile();
                 Files.write(file.toPath(), report.getBytes(StandardCharsets.UTF_8));
                 lastReport = file.getAbsolutePath();
+                if (!summary.isEmpty()) {
+                    for (String line : summary) announce(EnumChatFormatting.AQUA + line);
+                }
                 announce(EnumChatFormatting.GREEN + "Roulette debug saved: " + EnumChatFormatting.WHITE + lastReport);
             } catch (Exception error) { announce(EnumChatFormatting.RED + "Could not save Roulette debug: " + error.getMessage()); }
         });

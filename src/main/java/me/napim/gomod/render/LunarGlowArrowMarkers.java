@@ -107,10 +107,11 @@ public final class LunarGlowArrowMarkers {
     }
 
     private static boolean shouldRun() {
-        if (!GlowPlayer.getPlayers().isEmpty() || !GlowPlayer.getPlayers2().isEmpty()) {
+        if (GlowPlayer.hasManualGlowTargets()) {
             return true;
         }
-        if (PlayerTarget.isGlowTeammateEnabled() || PlayerTarget.isTeammateTrailEnabled()) {
+        if ((PlayerTarget.isGlowTeammateEnabled() || PlayerTarget.isTeammateTrailEnabled())
+                && PlayerTarget.getCurrentTeammateName() != null) {
             return true;
         }
         return PlayerQueuer.isEnabled()
@@ -119,12 +120,7 @@ public final class LunarGlowArrowMarkers {
 
     private static List<Marker> collectMarkers(Minecraft mc, float partialTicks) {
         List<Marker> out = new ArrayList<Marker>();
-        List<EntityPlayer> players = new ArrayList<EntityPlayer>();
-        try {
-            players.addAll(mc.theWorld.playerEntities);
-        } catch (Throwable ignored) {
-        }
-        for (EntityPlayer player : players) {
+        for (EntityPlayer player : GomodEntityOutlineFallback.playerCandidates(mc)) {
             if (out.size() >= MAX_MARKERS) {
                 break;
             }
@@ -137,9 +133,11 @@ public final class LunarGlowArrowMarkers {
 
             boolean manualV1 = GlowPlayer.isGlowingPlayer(player);
             boolean manualV2 = GlowPlayer.isGlowingPlayer2(player);
-            boolean teammateGlow = PlayerTarget.isGlowTeammateEnabled() && PlayerTarget.isEntityCurrentTeammate(player);
+            boolean teammateMatch = (PlayerTarget.isGlowTeammateEnabled() || PlayerTarget.isTeammateTrailEnabled())
+                    && PlayerTarget.isEntityCurrentTeammate(player);
+            boolean teammateGlow = teammateMatch && PlayerTarget.isGlowTeammateEnabled();
             boolean teammateTrailOnly = !manualV1 && !manualV2 && !teammateGlow
-                    && PlayerTarget.isTeammateTrailEnabled() && PlayerTarget.isEntityCurrentTeammate(player);
+                    && teammateMatch && PlayerTarget.isTeammateTrailEnabled();
             boolean queuerInclude = PlayerQueuer.isQueuedTargetPlayer(player);
             boolean queuerExclude = PlayerQueuer.isQueuedExcludePlayer(player);
 

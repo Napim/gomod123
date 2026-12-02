@@ -115,6 +115,7 @@ public final class GomodAutoUpdater {
     private static volatile File stagedJarFile;
     private static volatile File stagedTargetJarFile;
     private static volatile File stagedOldJarFile;
+    private static String stagedOldSha256;
     private static volatile String stagedExpectedSha256 = "";
     private static volatile String stagedVersion = "";
 
@@ -181,27 +182,52 @@ public final class GomodAutoUpdater {
         return new File(GomodPaths.getGomod123Dir(), "updates");
     }
 
-    /** Cleans up old staged JARs/backups from previous launches. Safe to call once on startup. */
+    /** Only a successful helper marks its private staging directory as safe to reclaim. */
     public static void cleanupStaleCache() {
-        try {
-            File dir = getUpdatesDir();
-            if (!dir.isDirectory()) {
-                return;
-            }
-            File[] files = dir.listFiles();
-            if (files == null) {
-                return;
-            }
-            for (File f : files) {
-                if (f == null || !f.isFile()) {
-                    continue;
+        cleanupStaleCache(getUpdatesDir());
+    }
+
+    static void cleanupStaleCache(File updates) {
+        File[] transactions = updates.listFiles();
+        if (transactions == null) return;
+        for (File transaction : transactions) {
+            if (!transaction.getName().startsWith("pending-") || !transaction.isDirectory()
+                    || Files.isSymbolicLink(transaction.toPath())) continue;
+            File status = new File(transaction, "last-swap.txt");
+            try {
+                if (!status.isFile() || Files.isSymbolicLink(status.toPath())) continue;
+                String targetName;
+                try (java.io.BufferedReader reader = Files.newBufferedReader(status.toPath(), StandardCharsets.UTF_8)) {
+                    String line = reader.readLine();
+                    if (line == null || !line.startsWith("OK old=")) continue;
+                    int target = line.indexOf(" new=");
+                    if (target < 0) continue;
+                    targetName = line.substring(target + 5);
                 }
-                String name = f.getName().toLowerCase(Locale.ROOT);
-                if (name.endsWith(".jar") || name.endsWith(".part") || name.endsWith(".bak")) {
-                    f.delete();
-                }
+                deleteTransaction(transaction, targetName);
+            } catch (IOException ignored) {
+                // A concurrent startup may have already reclaimed this transaction.
             }
-        } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean isJarFileName(String name) {
+        return name != null && name.toLowerCase(Locale.ROOT).endsWith(".jar")
+                && !name.contains("/") && !name.contains("\\") && !name.contains(":");
+    }
+
+    private static void deleteTransaction(File transaction, String targetName) throws IOException {
+        if (!isJarFileName(targetName)) return;
+        Files.deleteIfExists(new File(transaction, targetName).toPath());
+        Files.deleteIfExists(new File(transaction, targetName + ".part").toPath());
+        String classPath = "swapper/" + GomodUpdateSwapper.class.getName().replace('.', '/') + ".class";
+        File helper = new File(transaction, classPath);
+        if (!helper.getCanonicalFile().equals(new File(transaction.getCanonicalFile(), classPath))) return;
+        for (File entry = helper; !transaction.equals(entry); entry = entry.getParentFile()) {
+            Files.deleteIfExists(entry.toPath());
+        }
+        Files.deleteIfExists(new File(transaction, "last-swap.txt").toPath());
+        Files.deleteIfExists(transaction.toPath());
     }
 
     /**
@@ -472,7 +498,7 @@ public final class GomodAutoUpdater {
             statusMessage = "Download unavailable";
             return;
         }
-        if (automatic && isDevOrInternalBuild()) {
+        if (isStagedForExit() || (automatic && isDevOrInternalBuild())) {
             return;
         }
         final File currentJar = resolveCurrentModJar();
@@ -496,16 +522,19 @@ public final class GomodAutoUpdater {
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                File partFile = null;
+                File transaction = null;
+                boolean registered = false;
+                String targetFileName = chooseTargetFileName(info, isWeaveLoader());
                 try {
+                    if (!isJarFileName(targetFileName)) throw new IOException("Invalid update filename");
                     File updatesDir = getUpdatesDir();
-                    if (!updatesDir.exists() && !updatesDir.mkdirs()) {
-                        throw new IOException("Could not create updates folder: " + updatesDir.getAbsolutePath());
-                    }
+                    Files.createDirectories(updatesDir.toPath());
+                    transaction = Files.createTempDirectory(updatesDir.toPath(), "pending-").toFile();
+                    String oldSha = GomodUpdateSwapper.sha256Hex(currentJar);
+                    if (oldSha.isEmpty()) throw new IOException("Could not verify the current mod JAR");
 
-                    String targetFileName = chooseTargetFileName(info, isWeaveLoader());
-                    partFile = new File(updatesDir, targetFileName + ".part");
-                    File stagedFile = new File(updatesDir, targetFileName);
+                    File partFile = new File(transaction, targetFileName + ".part");
+                    File stagedFile = new File(transaction, targetFileName);
 
                     downloadWithRedirects(info.downloadUrl, partFile, info.expectedSize);
 
@@ -517,9 +546,11 @@ public final class GomodAutoUpdater {
                             ? info.sha256
                             : GomodUpdateSwapper.sha256Hex(stagedFile);
 
+                    if (verifiedSha.isEmpty()) throw new IOException("Could not verify staged update");
                     File targetJar = new File(currentJar.getParentFile(), targetFileName);
                     synchronized (LOCK) {
                         stagedOldJarFile = currentJar;
+                        stagedOldSha256 = oldSha;
                         stagedTargetJarFile = targetJar;
                         stagedJarFile = stagedFile;
                         stagedExpectedSha256 = verifiedSha;
@@ -529,14 +560,19 @@ public final class GomodAutoUpdater {
                         statusMessage = "Ready! Will install " + info.version + " when you close Minecraft.";
                     }
                     registerShutdownHookOnce();
+                    registered = true;
                     ConfigManager.setLastNotifiedModVersion(info.version);
 
                     Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN
                             + "gomod " + EnumChatFormatting.WHITE + info.version
                             + EnumChatFormatting.GREEN + " downloaded and verified! It will install automatically when you close Minecraft.");
                 } catch (Throwable ex) {
-                    if (partFile != null && partFile.exists()) {
-                        partFile.delete();
+                    if (!registered && transaction != null) {
+                        try {
+                            deleteTransaction(transaction, targetFileName);
+                        } catch (IOException cleanupFailure) {
+                            ex.addSuppressed(cleanupFailure);
+                        }
                     }
                     state = State.ERROR;
                     lastError = describeError(ex);
@@ -571,11 +607,13 @@ public final class GomodAutoUpdater {
         File targetJar;
         File stagedJar;
         String sha;
+        String oldSha;
         synchronized (LOCK) {
             oldJar = stagedOldJarFile;
             targetJar = stagedTargetJarFile;
             stagedJar = stagedJarFile;
             sha = stagedExpectedSha256;
+            oldSha = stagedOldSha256;
         }
         if (oldJar == null || targetJar == null || stagedJar == null || !stagedJar.isFile()) {
             return;
@@ -590,7 +628,7 @@ public final class GomodAutoUpdater {
                     oldJar.getAbsolutePath(),
                     targetJar.getAbsolutePath(),
                     stagedJar.getAbsolutePath(),
-                    sha == null ? "" : sha
+                    sha == null ? "" : sha, oldSha
             );
             pb.directory(stagedJar.getParentFile());
             pb.start();

@@ -114,7 +114,7 @@ public final class GomodPeerLunarFullAccess {
 
     /** A remote Gomod peer's disallow preference or our local receive toggle suppresses its Lunar visuals. */
     public static boolean shouldHideLunarFeatures(UUID playerId) {
-        if (playerId == null || !GomodFixes.isWeaveRuntime()
+        if (playerId == null || BY_UUID.isEmpty() || !GomodFixes.isWeaveRuntime()
                 || !ConfigManager.isLunarTweaksEnabled()) {
             return false;
         }
@@ -147,9 +147,11 @@ public final class GomodPeerLunarFullAccess {
         if (mc == null || (mc.thePlayer != null && playerId.equals(mc.thePlayer.getUniqueID()))) {
             return false;
         }
-        String playerName = findOnlinePlayerName(mc, playerId);
-        if (ConfigManager.isLunarTweaksHiddenCosmeticPlayer(playerName)) {
-            return true;
+        if (ConfigManager.hasLunarTweaksHiddenCosmeticPlayers()) {
+            String playerName = findOnlinePlayerName(mc, playerId);
+            if (ConfigManager.isLunarTweaksHiddenCosmeticPlayer(playerName)) {
+                return true;
+            }
         }
         return shouldHideLunarFeatures(playerId);
     }

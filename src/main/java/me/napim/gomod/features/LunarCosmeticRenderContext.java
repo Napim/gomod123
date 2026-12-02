@@ -84,6 +84,18 @@ public final class LunarCosmeticRenderContext {
         if (frame != null && frame.player != null) frame.wornCosmetics = cosmetics;
     }
 
+    public static int cachedImplicitCosmeticScanState() {
+        Frame frame = STATE.get().frames.peek();
+        return frame == null ? 0 : frame.implicitCosmeticScanState;
+    }
+
+    public static void cacheImplicitCosmeticScanState(boolean needed) {
+        Frame frame = STATE.get().frames.peek();
+        if (frame != null && frame.player != null) {
+            frame.implicitCosmeticScanState = (byte) (needed ? 1 : -1);
+        }
+    }
+
     public static Object cachedTextureMatch(int texture) {
         ArrayDeque<Frame> frames = STATE.get().frames;
         if (frames.isEmpty() || frames.peek().player == null) return null;
@@ -130,6 +142,7 @@ public final class LunarCosmeticRenderContext {
         Object[] textureMatches;
         int textureCount;
         List<?> wornCosmetics;
+        byte implicitCosmeticScanState;
 
         int textureIndex(int texture) {
             for (int i = 0; i < textureCount; i++) if (textures[i] == texture) return i;
@@ -141,6 +154,7 @@ public final class LunarCosmeticRenderContext {
             player = null;
             nameDepth = 0;
             wornCosmetics = null;
+            implicitCosmeticScanState = 0;
             if (textureMatches != null) Arrays.fill(textureMatches, 0, textureCount, null);
             textureCount = 0;
         }

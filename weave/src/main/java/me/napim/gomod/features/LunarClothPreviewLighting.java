@@ -17,7 +17,7 @@ public final class LunarClothPreviewLighting {
         finally { select(active); }
     }
     public static LunarClothPreviewLighting capture() {
-        try {return new LunarClothPreviewLighting();}
+        try {return LunarCosmeticAppearanceRenderer.recordingDisplayList() ? null : new LunarClothPreviewLighting();}
         catch(Throwable noContext){return null;}
     }
     private static void read(int name,float[] result) {
@@ -27,7 +27,7 @@ public final class LunarClothPreviewLighting {
     private static void select(int unit){GlStateManager.setActiveTexture(unit);GL13.glActiveTexture(unit);}
     /** Native material setup happens after scope entry, so apply immediately before the actual draw. */
     public void apply() {
-        if(GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)!=0)return;
+        if(LunarCosmeticAppearanceRenderer.recordingDisplayList() || GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)!=0)return;
         touched=true;
         GlStateManager.disableLighting();GL11.glDisable(GL11.GL_LIGHTING);
         // Legacy cloth uses fixed-function texture unit 1 for the lightmap. Leave its native

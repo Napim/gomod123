@@ -27,6 +27,7 @@ import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.DoubleBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -36,6 +37,8 @@ import java.util.List;
 public final class GomodEntityOutlineFallback {
     private static final double OUTLINE_SOLE_CLIP_Y_OFFSET = -0.11;
     private static final double OUTLINE_SOLE_CLIP_Y_EXTRA_FORCED_TINT = 0.06;
+    private static final DoubleBuffer SOLE_CLIP_PLANE = ByteBuffer.allocateDirect(32)
+            .order(java.nio.ByteOrder.nativeOrder()).asDoubleBuffer();
 
     private static Field outlineFramebufferField;
     private static Field outlineShaderField;
@@ -61,22 +64,23 @@ public final class GomodEntityOutlineFallback {
                 return;
             }
             if (!shouldRunOutlinePass()) {
+                lastTargetCount = 0;
                 clearPreviousIfNeeded(mc, partialTicks);
                 lastStatus = "idle";
+                return;
+            }
+
+            List<OutlineTarget> targets = collectTargets(mc, partialTicks, playerCandidates(mc));
+            lastTargetCount = targets.size();
+            if (targets.isEmpty() && !DeathmatchGlow.isEnabled()) {
+                clearPreviousIfNeeded(mc, partialTicks);
+                lastStatus = "no loaded outline targets";
                 return;
             }
 
             OutlinePipeline pipeline = ensureOutlinePipeline(mc);
             if (pipeline == null || pipeline.framebuffer == null || pipeline.shader == null) {
                 lastStatus = "vanilla outline framebuffer/shader unavailable";
-                return;
-            }
-
-            List<OutlineTarget> targets = collectTargets(mc, partialTicks);
-            lastTargetCount = targets.size();
-            if (targets.isEmpty() && !DeathmatchGlow.isEnabled()) {
-                clearPreviousIfNeeded(mc, partialTicks, pipeline);
-                lastStatus = "no loaded outline targets";
                 return;
             }
 
@@ -110,23 +114,36 @@ public final class GomodEntityOutlineFallback {
         if (DeathmatchGlow.isEnabled()) {
             return true;
         }
-        if (!GlowPlayer.getPlayers().isEmpty() || !GlowPlayer.getPlayers2().isEmpty()) {
+        if (GlowPlayer.hasManualGlowTargets()) {
             return true;
         }
-        if (PlayerTarget.isGlowTeammateEnabled() || PlayerTarget.isTeammateTrailEnabled()) {
+        if ((PlayerTarget.isGlowTeammateEnabled() || PlayerTarget.isTeammateTrailEnabled())
+                && PlayerTarget.getCurrentTeammateName() != null) {
             return true;
         }
         return PlayerQueuer.isEnabled()
                 && (!PlayerQueuer.getTargets().isEmpty() || !PlayerQueuer.getExcludeTargets().isEmpty());
     }
 
-    private static List<OutlineTarget> collectTargets(Minecraft mc, float partialTicks) {
-        List<OutlineTarget> targets = new ArrayList<OutlineTarget>();
-        List<EntityPlayer> players = new ArrayList<EntityPlayer>();
-        try {
-            players.addAll(mc.theWorld.playerEntities);
-        } catch (Throwable ignored) {
+    static List<EntityPlayer> playerCandidates(Minecraft mc) {
+        if (!GlowPlayer.hasManualGlowTargets() && !PlayerQueuer.isEnabled()) {
+            if (!PlayerTarget.isGlowTeammateEnabled() && !PlayerTarget.isTeammateTrailEnabled()) {
+                return Collections.emptyList();
+            }
+            EntityPlayer teammate = PlayerTarget.getCurrentTeammateEntityForVisuals(mc);
+            if (teammate != null) {
+                return Collections.singletonList(teammate);
+            }
+            if (PlayerTarget.getCurrentTeammateName() == null) {
+                return Collections.emptyList();
+            }
         }
+        // Manual marks, queuer marks, and unloaded teammate aliases can match any loaded player.
+        return mc.theWorld.playerEntities;
+    }
+
+    private static List<OutlineTarget> collectTargets(Minecraft mc, float partialTicks, List<EntityPlayer> players) {
+        List<OutlineTarget> targets = new ArrayList<OutlineTarget>();
         for (EntityPlayer ep : players) {
             if (ep == null || ep.getName() == null) {
                 continue;
@@ -134,9 +151,11 @@ public final class GomodEntityOutlineFallback {
 
             boolean manualV1 = GlowPlayer.isGlowingPlayer(ep);
             boolean manualV2 = GlowPlayer.isGlowingPlayer2(ep);
-            boolean teammateGlow = PlayerTarget.isGlowTeammateEnabled() && PlayerTarget.isEntityCurrentTeammate(ep);
+            boolean teammateMatch = (PlayerTarget.isGlowTeammateEnabled() || PlayerTarget.isTeammateTrailEnabled())
+                    && PlayerTarget.isEntityCurrentTeammate(ep);
+            boolean teammateGlow = teammateMatch && PlayerTarget.isGlowTeammateEnabled();
             boolean teammateTrailOnly = !manualV1 && !manualV2 && !teammateGlow
-                    && PlayerTarget.isTeammateTrailEnabled() && PlayerTarget.isEntityCurrentTeammate(ep);
+                    && teammateMatch && PlayerTarget.isTeammateTrailEnabled();
             boolean queuerInclude = PlayerQueuer.isQueuedTargetPlayer(ep);
             boolean queuerExclude = PlayerQueuer.isQueuedExcludePlayer(ep);
             boolean queuerOnly = !manualV1 && !manualV2 && !teammateGlow && !teammateTrailOnly
@@ -205,7 +224,7 @@ public final class GomodEntityOutlineFallback {
             pipeline.framebuffer.framebufferClear();
             pipeline.framebuffer.bindFramebuffer(false);
             OutlineRenderingHelper.setModEntityOutlinePassActive(true);
-            lastSceneDepthCopied = EntityOutlineDepthUtil.tryCopyMainDepthToOutline(mc, pipeline.framebuffer);
+            lastSceneDepthCopied = EntityOutlineDepthUtil.tryCopyMainDepthToBoundOutline(mc, pipeline.framebuffer);
             if (!lastSceneDepthCopied && !targets.isEmpty()) {
                 lastStatus = "scene depth unavailable; skipped player outline to avoid through-block ESP";
                 hadRendered = false;
@@ -226,10 +245,8 @@ public final class GomodEntityOutlineFallback {
             GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
             GL11.glPolygonOffset(-1.0f, -1.0f);
 
-            DoubleBuffer clipBuf = ByteBuffer.allocateDirect(32)
-                    .order(java.nio.ByteOrder.nativeOrder()).asDoubleBuffer();
             for (OutlineTarget target : targets) {
-                drawTarget(mc, partialTicks, target, clipBuf);
+                drawTarget(mc, partialTicks, target, SOLE_CLIP_PLANE);
             }
 
             if (DeathmatchGlow.isEnabled()) {

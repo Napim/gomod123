@@ -32,6 +32,18 @@ public class GlowPlayerCommand extends Command {
             return;
         }
         String sub = args[0].toLowerCase();
+        if ("teammate".equals(sub) && GomodInternalFeatures.isEnabled()) {
+            if (args.length != 2) {
+                Main.sendMessage(Main.CHAT_PREFIX + "Usage: /glowplayer teammate <loaded player|off>");
+                return;
+            }
+            String name = "off".equalsIgnoreCase(args[1]) ? null : args[1];
+            boolean changed = me.napim.gomod.features.PlayerTarget.setDebugTeammate(name);
+            Main.sendMessage(Main.CHAT_PREFIX + (changed
+                    ? (name == null ? "Cleared teammate test target." : "Teammate test target: " + name)
+                    : "No loaded player matches " + name + "."));
+            return;
+        }
         if ("list".equals(sub)) {
             java.util.List<String> list = GlowPlayer.getPlayers();
             if (list.isEmpty()) {

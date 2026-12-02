@@ -323,10 +323,11 @@ public final class LunarCosmeticSizeRenderer {
 
     /** Uses the uploaded vertices to keep the rendered mesh center fixed while scaling. */
     public static void beginDraw(Object worldRenderer) {
-        Frame render = CURRENT.get();
-        AppearanceFrame appearance = APPEARANCE.get();
         double requested = LunarCosmeticAppearanceRenderer.sizeForDraw();
         double stackOffsetY = LunarCosmeticAppearanceRenderer.sameTypeHatOffsetYForDraw();
+        if (requested == 1.0 && stackOffsetY == 0.0 && DRAWING.get() == null) return;
+        Frame render = CURRENT.get();
+        AppearanceFrame appearance = APPEARANCE.get();
         // Preserve the native sign; the current deferred render path suppresses this optional stacking offset.
         double appliedStackOffsetY = stackOffsetY;
         Object context = render != null ? render.context : appearance == null ? null : appearance.context;

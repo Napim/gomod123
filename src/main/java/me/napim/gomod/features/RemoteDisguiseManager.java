@@ -30,6 +30,7 @@ public final class RemoteDisguiseManager {
     private static final Map<UUID, RemoteDisguiseEntry> BY_SOURCE_UUID = new HashMap<>();
     private static final Map<String, RemoteDisguiseEntry> BY_GOMOD_PEER_NAME = new HashMap<>();
     private static final Map<UUID, RemoteDisguiseEntry> BY_GOMOD_PEER_UUID = new HashMap<>();
+    private static volatile boolean hasAnyEntries = false;
     private static final Map<String, AtomicLong> MANUAL_GENERATIONS = new HashMap<String, AtomicLong>();
     private static final ConcurrentHashMap<UUID, AtomicLong> GOMOD_PEER_GENERATIONS =
             new ConcurrentHashMap<UUID, AtomicLong>();
@@ -70,8 +71,12 @@ public final class RemoteDisguiseManager {
         return info.getGameProfile();
     }
 
-    public static synchronized boolean hasEntries() {
-        return !BY_SOURCE_NAME.isEmpty() || !BY_GOMOD_PEER_NAME.isEmpty();
+    private static void updateHasAnyEntries() {
+        hasAnyEntries = !BY_SOURCE_NAME.isEmpty() || !BY_GOMOD_PEER_NAME.isEmpty();
+    }
+
+    public static boolean hasEntries() {
+        return hasAnyEntries;
     }
 
     public static synchronized int getActiveCount() {
@@ -343,6 +348,7 @@ public final class RemoteDisguiseManager {
         if (entry.sourceUuid != null) {
             BY_GOMOD_PEER_UUID.remove(entry.sourceUuid);
         }
+        updateHasAnyEntries();
         KillCounter.markTabCompositionDirty();
         applyNow();
     }
@@ -375,6 +381,7 @@ public final class RemoteDisguiseManager {
         entry.lunarIcon = lunarIcon;
         BY_GOMOD_PEER_NAME.put(entry.sourceNameLower, entry);
         BY_GOMOD_PEER_UUID.put(sourceUuid, entry);
+        updateHasAnyEntries();
         applyNow();
         invalidateInstalledEntryTabRow(entry);
         LunarConnectionDiagnostics.record("gomod.peer_disguise.skin", "result=applied");
@@ -428,6 +435,7 @@ public final class RemoteDisguiseManager {
         if (entry.sourceUuid != null) {
             BY_SOURCE_UUID.put(entry.sourceUuid, entry);
         }
+        updateHasAnyEntries();
 
         applyNow();
         invalidateInstalledEntryTabRow(entry);
@@ -487,6 +495,7 @@ public final class RemoteDisguiseManager {
         }
         BY_SOURCE_NAME.clear();
         BY_SOURCE_UUID.clear();
+        updateHasAnyEntries();
         if (cleared > 0) KillCounter.markTabCompositionDirty();
         applyNow();
         return cleared;
@@ -501,9 +510,14 @@ public final class RemoteDisguiseManager {
     }
 
     /** Explicit /disguiser entries only; peer-shared full disguises have their own cosmetic policy. */
-    public static synchronized LocalDisguise.RemoteDisguiseProfile getManualDisguiseTarget(GameProfile profile) {
-        RemoteDisguiseEntry entry = findManualEntry(profile);
-        return entry == null ? null : entry.targetProfile;
+    public static LocalDisguise.RemoteDisguiseProfile getManualDisguiseTarget(GameProfile profile) {
+        if (!hasAnyEntries || profile == null) {
+            return null;
+        }
+        synchronized (RemoteDisguiseManager.class) {
+            RemoteDisguiseEntry entry = findManualEntry(profile);
+            return entry == null ? null : entry.targetProfile;
+        }
     }
 
     static synchronized boolean hasManualDisguiseTarget(UUID playerId) {
@@ -1745,6 +1759,7 @@ public final class RemoteDisguiseManager {
         if (entry.sourceUuid != null) {
             BY_SOURCE_UUID.remove(entry.sourceUuid);
         }
+        updateHasAnyEntries();
     }
 
     private static ReflectionHandles ensureReflectionHandles(NetworkPlayerInfo info) {

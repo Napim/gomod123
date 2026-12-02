@@ -58,6 +58,27 @@ public class ChestRouteCommand extends Command {
                 }
                 break;
             }
+            case "rename": {
+                if (args.length < 3) {
+                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
+                            + "Usage: /cro rename <old> <new> [map_key]");
+                    break;
+                }
+                String oldPath = args[1].trim();
+                String newPath = args[2].trim();
+                String mapRen = args.length >= 4 ? args[3].trim() : null;
+                if (mapRen != null && mapRen.isEmpty()) {
+                    mapRen = null;
+                }
+                String errRen = ChestRouteManager.renameSavedPath(mapRen, oldPath, newPath);
+                if (errRen != null) {
+                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED + errRen);
+                } else {
+                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Renamed route \"" + oldPath
+                            + "\" to \"" + HypixelScoreboardMapResolver.slugify(newPath) + "\".");
+                }
+                break;
+            }
             case "unload":
             case "off":
             case "clear":
@@ -192,6 +213,6 @@ public class ChestRouteCommand extends Command {
                 + EnumChatFormatting.GRAY + " — start from cages capture or where you stand");
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + "/cro load <x> <y> <z> …"
                 + EnumChatFormatting.GRAY + " — exact start");
-        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + "loadall  unload  delete  autoload  list  map");
+        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + "loadall  unload  rename  delete  autoload  list  map");
     }
 }

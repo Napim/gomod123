@@ -37,6 +37,14 @@ public final class GomodMenuSettings {
         ConfigManager.setGomodMenuMoveEnabled(val);
     }
 
+    public static boolean isOpenMenuKeybindEnabled() {
+        return ConfigManager.isGomodMenuKeybindEnabled();
+    }
+
+    public static void setOpenMenuKeybindEnabled(boolean val) {
+        ConfigManager.setGomodMenuKeybindEnabled(val);
+    }
+
     public static boolean isDragLookEnabled() {
         return ConfigManager.isGomodMenuDragLookEnabled();
     }

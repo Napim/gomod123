@@ -308,9 +308,6 @@ public class ForgeEventBridge {
             if (mc == null || mc.theWorld == null || mc.thePlayer == null) {
                 return;
             }
-            if (!ChestRouteManager.isEditMode()) {
-                return;
-            }
             if (mc.currentScreen != null && mc.currentScreen.doesGuiPauseGame()) {
                 return;
             }
@@ -319,6 +316,19 @@ public class ForgeEventBridge {
                 return;
             }
             if (!event.buttonstate) {
+                return;
+            }
+            if (mc.currentScreen == null) {
+                if (b == 0 && me.napim.gomod.features.ChestRouteReplayHotbar.tryHandleLeftClick(mc)) {
+                    event.setCanceled(true);
+                    return;
+                }
+                if (b == 1 && me.napim.gomod.features.ChestRouteReplayHotbar.tryHandleRightClick(mc)) {
+                    event.setCanceled(true);
+                    return;
+                }
+            }
+            if (!ChestRouteManager.isEditMode()) {
                 return;
             }
             if (b == 0) {
@@ -503,6 +513,7 @@ public class ForgeEventBridge {
             PacketEvent.Send sendEvent = new PacketEvent.Send(packet);
             EventBus.post(sendEvent);
             if (sendEvent.isCancelled()) {
+                promise.trySuccess();
                 return;
             }
 

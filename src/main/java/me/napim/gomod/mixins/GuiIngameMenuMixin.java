@@ -1,10 +1,12 @@
 package me.napim.gomod.mixins;
 
 import me.napim.gomod.Main;
+import me.napim.gomod.features.PauseMenuButtonFallback;
 import me.napim.gomod.util.GuiOpener;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.Minecraft;
 import net.minecraft.util.EnumChatFormatting;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -23,21 +25,38 @@ public class GuiIngameMenuMixin extends GuiScreen {
     @Inject(method = "initGui", at = @At("RETURN"))
     public void initGuiHook(CallbackInfo ci) {
         me.napim.gomod.features.MixinStatus.pauseMenuActive = true;
-        // Add the /gomod button to the pause menu
-        // Position it below the "Return to Game" button
-        int buttonWidth = 120;
-        int buttonHeight = 20;
-        int centerX = this.width / 2;
-        int buttonY = this.height / 4 + 120 + 24; // Position below "Return to Game" button
-        
-        this.gomodButton = new GuiButton(999, // Use a high ID to avoid conflicts
-            centerX - buttonWidth / 2,
-            buttonY,
-            buttonWidth,
-            buttonHeight,
-            EnumChatFormatting.DARK_GREEN + "gomod Menu");
-        
+        GuiButton existing = PauseMenuButtonFallback.findGomodButton(this.buttonList);
+        if (existing != null) {
+            this.gomodButton = existing;
+            PauseMenuButtonFallback.positionGomodButton(existing, this.buttonList, this.width, this.height);
+            return;
+        }
+        this.gomodButton = PauseMenuButtonFallback.createGomodButton(this.buttonList, this.width, this.height);
         this.buttonList.add(this.gomodButton);
+    }
+
+    @Inject(method = {"drawScreen", "func_73863_a"}, at = @At("HEAD"), require = 0)
+    private void gomod$beginCompatiblePauseDraw(int mouseX, int mouseY, float partialTicks, CallbackInfo ci) {
+        PauseMenuButtonFallback.beginPauseMenuDraw((GuiScreen) (Object) this);
+    }
+
+    @Inject(method = {"drawScreen", "func_73863_a"}, at = @At("RETURN"), require = 0)
+    private void gomod$drawCompatiblePauseFallback(int mouseX, int mouseY, float partialTicks, CallbackInfo ci) {
+        GuiScreen screen = (GuiScreen) (Object) this;
+        try {
+            if (!PauseMenuButtonFallback.wasPauseMenuOverlayDrawn(screen)) {
+                GuiButton button = PauseMenuButtonFallback.findGomodButton(this.buttonList);
+                if (button == null) {
+                    button = PauseMenuButtonFallback.createGomodButton(this.buttonList, this.width, this.height);
+                }
+                PauseMenuButtonFallback.positionGomodButton(button, this.buttonList, this.width, this.height);
+                button.drawButton(Minecraft.getMinecraft(), mouseX, mouseY);
+                PauseMenuButtonFallback.markPauseMenuOverlayDrawn(screen);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            PauseMenuButtonFallback.endPauseMenuDraw(screen);
+        }
     }
     
     @Inject(method = "actionPerformed", at = @At("HEAD"), cancellable = true)

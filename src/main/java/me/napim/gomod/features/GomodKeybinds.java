@@ -1,6 +1,7 @@
 package me.napim.gomod.features;
 
 import me.napim.gomod.Main;
+import me.napim.gomod.gui.GomodGUI;
 import me.napim.gomod.gui.GomodSocialGUI;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiMainMenu;
@@ -36,6 +37,7 @@ public final class GomodKeybinds {
     private static final KeyBinding PERSPECTIVE_ZOOM = new KeyBinding("key.gomod123.perspective.zoom_hold", 0, CATEGORY);
     private static final KeyBinding RADIAL_MENU = new KeyBinding("key.gomod123.radial_menu", 0, CATEGORY);
     private static final KeyBinding CHAT_MOVEMENT = new KeyBinding("key.gomod123.chat_movement.open", 0, CATEGORY);
+    private static final KeyBinding OPEN_GOMOD_MENU = new KeyBinding("key.gomod123.open_menu", 0, CATEGORY);
     /** Social hotkey is config-only ({@link #handleGomodFriendsListOpen}) — not in vanilla Controls (Tab conflict). */
     private static final KeyBinding BARRIER_VISIBILITY_TOGGLE = new KeyBinding("key.gomod123.barrier_visibility.toggle", 0, CATEGORY);
     private static final KeyBinding SELF_OPACITY_TOGGLE = new KeyBinding("key.gomod123.self_opacity.toggle", 0, CATEGORY);
@@ -54,6 +56,7 @@ public final class GomodKeybinds {
     private static int lastPerspectiveZoomCode = Integer.MIN_VALUE;
     private static int lastRadialMenuCode = Integer.MIN_VALUE;
     private static int lastChatMovementCode = Integer.MIN_VALUE;
+    private static int lastOpenMenuCode = Integer.MIN_VALUE;
     private static int lastBarrierVisibilityToggleCode = Integer.MIN_VALUE;
     private static int lastSelfOpacityToggleCode = Integer.MIN_VALUE;
     private static int lastBlocksFinderToggleCode = Integer.MIN_VALUE;
@@ -88,6 +91,7 @@ public final class GomodKeybinds {
         registerKeyBinding(PERSPECTIVE_ZOOM);
         registerKeyBinding(RADIAL_MENU);
         registerKeyBinding(CHAT_MOVEMENT);
+        registerKeyBinding(OPEN_GOMOD_MENU);
         registerKeyBinding(BARRIER_VISIBILITY_TOGGLE);
         registerKeyBinding(SELF_OPACITY_TOGGLE);
         registerKeyBinding(BLOCKS_FINDER_TOGGLE);
@@ -153,6 +157,7 @@ public final class GomodKeybinds {
         syncPerspectiveZoom();
         syncRadialMenu();
         syncChatMovement();
+        syncOpenMenu();
         syncBarrierVisibilityToggle();
         syncSelfOpacityToggle();
         syncBlocksFinderToggle();
@@ -160,6 +165,7 @@ public final class GomodKeybinds {
         handleGomodFriendsListOpen();
         handleBarrierVisibilityToggle();
         handleSelfOpacityToggle();
+        handleOpenGomodMenuKeybind();
         ChatMovement.onClientTickEnd();
     }
 
@@ -174,6 +180,7 @@ public final class GomodKeybinds {
         handleGomodFriendsListOpen();
         syncSelfOpacityToggle();
         handleSelfOpacityToggle();
+        handleOpenGomodMenuKeybind();
     }
 
     /**
@@ -198,6 +205,7 @@ public final class GomodKeybinds {
         applyKeyCode(PERSPECTIVE_ZOOM, PerspectiveDistance.getZoomKeyCode());
         applyKeyCode(RADIAL_MENU, ConfigManager.getRadialMenuKeyCode());
         applyKeyCode(CHAT_MOVEMENT, ConfigManager.getChatMovementKeyCode());
+        applyKeyCode(OPEN_GOMOD_MENU, ConfigManager.getGomodMenuKeyCode(OPEN_GOMOD_MENU.getKeyCode()));
         applyKeyCode(BARRIER_VISIBILITY_TOGGLE, ConfigManager.getBarrierVisibilityKeyCode());
         applyKeyCode(SELF_OPACITY_TOGGLE, ConfigManager.getSelfOpacityKeyCode());
         applyKeyCode(BLOCKS_FINDER_TOGGLE, ConfigManager.getBlocksFinderKeyCode());
@@ -405,6 +413,30 @@ public final class GomodKeybinds {
         return registered ? CHAT_MOVEMENT : null;
     }
 
+    public static int getOpenGomodMenuKeyCode() {
+        return OPEN_GOMOD_MENU.getKeyCode();
+    }
+
+    public static void applyOpenGomodMenuKeyCode(int code) {
+        ConfigManager.setGomodMenuKeyCode(code);
+        applyKeyCode(OPEN_GOMOD_MENU, code);
+        lastOpenMenuCode = code;
+    }
+
+    private static void syncOpenMenu() {
+        int bindingCode = OPEN_GOMOD_MENU.getKeyCode();
+        if (bindingCode != lastOpenMenuCode) {
+            ConfigManager.setGomodMenuKeyCode(bindingCode);
+            lastOpenMenuCode = bindingCode;
+            return;
+        }
+        int configCode = ConfigManager.getGomodMenuKeyCode(bindingCode);
+        if (configCode != lastOpenMenuCode) {
+            applyKeyCode(OPEN_GOMOD_MENU, configCode);
+            lastOpenMenuCode = configCode;
+        }
+    }
+
     /** Called by Chat Settings after capturing the movement-chat key. */
     public static void applyChatMovementKeyCode(int code) {
         ConfigManager.setChatMovementKeyCode(code);
@@ -509,6 +541,7 @@ public final class GomodKeybinds {
         lastPerspectiveZoomCode = PERSPECTIVE_ZOOM.getKeyCode();
         lastRadialMenuCode = RADIAL_MENU.getKeyCode();
         lastChatMovementCode = CHAT_MOVEMENT.getKeyCode();
+        lastOpenMenuCode = OPEN_GOMOD_MENU.getKeyCode();
         lastBarrierVisibilityToggleCode = BARRIER_VISIBILITY_TOGGLE.getKeyCode();
         lastSelfOpacityToggleCode = SELF_OPACITY_TOGGLE.getKeyCode();
         lastBlocksFinderToggleCode = BLOCKS_FINDER_TOGGLE.getKeyCode();
@@ -626,6 +659,27 @@ public final class GomodKeybinds {
         }
     }
 
+    /** Opens the main gomod GUI only from gameplay; presses are drained even while the toggle is off. */
+    private static void handleOpenGomodMenuKeybind() {
+        boolean pressed;
+        try {
+            pressed = OPEN_GOMOD_MENU.isPressed();
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (!pressed || !ConfigManager.isGomodMenuKeybindEnabled()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null || mc.currentScreen != null) {
+            return;
+        }
+        try {
+            mc.displayGuiScreen(new GomodGUI());
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Direct title-screen key event fallback for launchers whose menu tick is not delivered reliably. */
     public static void handleSocialKeyTyped(int keyCode) {
         int first = ConfigManager.getGomodFriendsListKeyCode();
@@ -716,6 +770,7 @@ public final class GomodKeybinds {
         putTranslation("key.categories.gomod123", "gomod123");
         putTranslation("key.gomod123.radial_menu", "Wheel modules");
         putTranslation("key.gomod123.chat_movement.open", "Movement chat");
+        putTranslation("key.gomod123.open_menu", "Open gomod Menu");
         putTranslation("key.gomod123.tab_killers.toggle", "Tab victims");
         putTranslation("key.gomod123.ask_for_loot", "Ask for Loot");
         putTranslation("key.gomod123.player_caller", "Player Caller");

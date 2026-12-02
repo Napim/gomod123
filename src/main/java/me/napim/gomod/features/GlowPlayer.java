@@ -118,6 +118,10 @@ public final class GlowPlayer {
         return new ArrayList<String>(glowPlayers);
     }
 
+    public static boolean hasManualGlowTargets() {
+        return !glowPlayers.isEmpty() || !glowPlayers2.isEmpty();
+    }
+
     public static boolean isGlowing(String name) {
         if (glowPlayers.isEmpty() || name == null || name.trim().isEmpty()) return false;
         return glowPlayers.contains(name.trim().toLowerCase());

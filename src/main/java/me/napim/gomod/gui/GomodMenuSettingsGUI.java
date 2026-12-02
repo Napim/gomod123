@@ -2,24 +2,31 @@ package me.napim.gomod.gui;
 
 import me.napim.gomod.features.ConfigManager;
 import me.napim.gomod.features.GomodFixes;
+import me.napim.gomod.features.GomodKeybinds;
 import me.napim.gomod.features.GomodMenuSettings;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
+import net.minecraft.client.settings.GameSettings;
 import net.minecraft.util.EnumChatFormatting;
+import org.lwjgl.input.Keyboard;
 
 import java.io.IOException;
 import java.util.Arrays;
 
-public class GomodMenuSettingsGUI extends GuiScreen {
+public class GomodMenuSettingsGUI extends GuiScreen implements GomodMenuKeyboardCaptureGuard {
 
     private static final int BTN_W = 200;
     private static final int BTN_H = 20;
+    static final int ID_ASSIGN_MENU_KEY = 7;
 
     private final GuiScreen parent;
     private GuiButton profilesButton;
     private GuiButton moveWhileMenuButton;
+    private GuiButton openMenuKeybindButton;
+    private GuiButton assignMenuKeyButton;
+    private boolean capturingMenuKey;
     private GuiButton dragLookButton;
     private GuiButton minecraftMenusButton;
     private GuiButton lunarMenusButton;
@@ -45,20 +52,24 @@ public class GomodMenuSettingsGUI extends GuiScreen {
         profilesButton      = new GuiButton(10, bx, cy - 88, BTN_W, BTN_H,
                 EnumChatFormatting.AQUA + "Profiles");
         moveWhileMenuButton = new GuiButton(1,  bx, cy - 66, BTN_W, BTN_H, getMoveText());
-        minecraftMenusButton = new GuiButton(4, bx, cy - 44, BTN_W, BTN_H, getMinecraftMenusText());
+        openMenuKeybindButton = new GuiButton(6, bx, cy - 44, BTN_W, BTN_H, getOpenMenuKeybindText());
+        assignMenuKeyButton = new GuiButton(ID_ASSIGN_MENU_KEY, bx, 0, BTN_W, BTN_H, getAssignMenuKeyText());
+        minecraftMenusButton = new GuiButton(4, bx, cy - 22, BTN_W, BTN_H, getMinecraftMenusText());
         lunarMenusButton = GomodFixes.isWeaveRuntime()
                 ? new GuiButton(5, bx, 0, BTN_W, BTN_H, getLunarMenusText()) : null;
-        dragLookButton      = new GuiButton(2,  bx, cy - 22, BTN_W, BTN_H, getDragText());
-        guiScaleButton      = new GuiButton(3,  bx, cy, BTN_W, BTN_H, getGuiScaleText());
-        gomodDimSlider      = new GuiBackdropPercentSlider(101, bx, cy + 22, BTN_W,
+        dragLookButton      = new GuiButton(2,  bx, cy, BTN_W, BTN_H, getDragText());
+        guiScaleButton      = new GuiButton(3,  bx, cy + 22, BTN_W, BTN_H, getGuiScaleText());
+        gomodDimSlider      = new GuiBackdropPercentSlider(101, bx, cy + 44, BTN_W,
                 "gomod menus: dim", ConfigManager.getGuiBackdropGomodDimPercent());
-        gomodBlurSlider     = new GuiBackdropPercentSlider(102, bx, cy + 44, BTN_W,
+        gomodBlurSlider     = new GuiBackdropPercentSlider(102, bx, cy + 66, BTN_W,
                 "gomod menus: blur", ConfigManager.getGuiBackdropGomodBlurPercent());
-        backButton          = new GuiButton(0,  bx, cy + 66, BTN_W, BTN_H,
+        backButton          = new GuiButton(0,  bx, cy + 88, BTN_W, BTN_H,
                 EnumChatFormatting.GRAY + "Back");
 
         buttonList.add(profilesButton);
         buttonList.add(moveWhileMenuButton);
+        buttonList.add(openMenuKeybindButton);
+        buttonList.add(assignMenuKeyButton);
         buttonList.add(minecraftMenusButton);
         if (lunarMenusButton != null) {
             buttonList.add(lunarMenusButton);
@@ -117,6 +128,14 @@ public class GomodMenuSettingsGUI extends GuiScreen {
                 GomodMenuSettings.setMoveWhileMenuEnabled(!GomodMenuSettings.isMoveWhileMenuEnabled());
                 moveWhileMenuButton.displayString = getMoveText();
                 break;
+            case 6:
+                GomodMenuSettings.setOpenMenuKeybindEnabled(!GomodMenuSettings.isOpenMenuKeybindEnabled());
+                openMenuKeybindButton.displayString = getOpenMenuKeybindText();
+                break;
+            case ID_ASSIGN_MENU_KEY:
+                capturingMenuKey = true;
+                assignMenuKeyButton.displayString = getAssignMenuKeyText();
+                break;
             case 2:
                 GomodMenuSettings.setDragLookEnabled(!GomodMenuSettings.isDragLookEnabled());
                 dragLookButton.displayString = getDragText();
@@ -149,6 +168,28 @@ public class GomodMenuSettingsGUI extends GuiScreen {
                 + (GomodMenuSettings.isMoveWhileMenuEnabled()
                 ? EnumChatFormatting.GREEN + "ON"
                 : EnumChatFormatting.RED + "OFF");
+    }
+
+    private String getOpenMenuKeybindText() {
+        return EnumChatFormatting.GOLD + "Open gomod Menu keybind: "
+                + (GomodMenuSettings.isOpenMenuKeybindEnabled()
+                ? EnumChatFormatting.GREEN + "ON"
+                : EnumChatFormatting.RED + "OFF");
+    }
+
+    private String getAssignMenuKeyText() {
+        if (capturingMenuKey) {
+            return EnumChatFormatting.YELLOW + "Press a key...";
+        }
+        int code = GomodKeybinds.getOpenGomodMenuKeyCode();
+        return "Open menu key: " + EnumChatFormatting.AQUA
+                + (code == 0 ? "Unbound" : GameSettings.getKeyDisplayString(code));
+    }
+
+    private void finishMenuKeyCapture(int code) {
+        GomodKeybinds.applyOpenGomodMenuKeyCode(code);
+        capturingMenuKey = false;
+        assignMenuKeyButton.displayString = getAssignMenuKeyText();
     }
 
     private String getDragText() {
@@ -217,6 +258,10 @@ public class GomodMenuSettingsGUI extends GuiScreen {
 
     @Override
     protected void mouseClicked(int mouseX, int mouseY, int mouseButton) throws IOException {
+        if (capturingMenuKey) {
+            finishMenuKeyCapture(mouseButton - 100);
+            return;
+        }
         super.mouseClicked(mouseX, mouseY, mouseButton);
         for (GuiButton button : buttonList) {
             if (button instanceof GuiBackdropPercentSlider && button.mousePressed(mc, mouseX, mouseY)) {
@@ -225,6 +270,26 @@ public class GomodMenuSettingsGUI extends GuiScreen {
                 break;
             }
         }
+    }
+
+    @Override
+    protected void keyTyped(char typedChar, int keyCode) throws IOException {
+        if (capturingMenuKey) {
+            if (keyCode == Keyboard.KEY_ESCAPE) {
+                finishMenuKeyCapture(0);
+            } else if (keyCode != 0) {
+                finishMenuKeyCapture(keyCode);
+            } else if (typedChar > 0) {
+                finishMenuKeyCapture(typedChar + 256);
+            }
+            return;
+        }
+        super.keyTyped(typedChar, keyCode);
+    }
+
+    @Override
+    public boolean shouldBlockGomodMenuMovementAndDragLook() {
+        return capturingMenuKey;
     }
 
     @Override
@@ -271,6 +336,19 @@ public class GomodMenuSettingsGUI extends GuiScreen {
             drawHoveringText(Arrays.asList(
                     EnumChatFormatting.AQUA + "Move while in gomod menus",
                     EnumChatFormatting.GRAY + "Allows WASD movement while any gomod menu is open"
+            ), mouseX, Math.max(0, mouseY - 12));
+        }
+        if (isHovering(openMenuKeybindButton, mouseX, mouseY)) {
+            drawHoveringText(Arrays.asList(
+                    EnumChatFormatting.AQUA + "Open gomod Menu keybind",
+                    EnumChatFormatting.GRAY + "Turns the menu shortcut on or off"
+            ), mouseX, Math.max(0, mouseY - 12));
+        }
+        if (isHovering(assignMenuKeyButton, mouseX, mouseY)) {
+            drawHoveringText(Arrays.asList(
+                    EnumChatFormatting.AQUA + "Open menu key",
+                    EnumChatFormatting.GRAY + "Click, then press a key or mouse button",
+                    EnumChatFormatting.GRAY + "Press Esc to clear the binding"
             ), mouseX, Math.max(0, mouseY - 12));
         }
         if (isHovering(dragLookButton, mouseX, mouseY)) {

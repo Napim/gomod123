@@ -8,8 +8,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.text.DecimalFormat;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -23,12 +21,16 @@ import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.client.renderer.ThreadDownloadImageData;
+import net.minecraft.client.renderer.WorldRenderer;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.ITextureObject;
 import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.util.BlockPos;
 import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.World;
 import net.minecraft.world.biome.BiomeGenBase;
 import me.napim.gomod.gui.HudOpacitySliderBoxInsets;
 import me.napim.gomod.gui.HudEditorBackgroundMask;
@@ -97,6 +99,37 @@ public final class MoreHudCoordsFeature {
     private static final double PREVIEW_Y = 64.5;
     private static final double PREVIEW_Z = -789.012;
 
+    static final int COMPASS_RING_SEGMENTS = 96;
+    static final float[] COMPASS_RING_COS = new float[COMPASS_RING_SEGMENTS + 1];
+    static final float[] COMPASS_RING_SIN = new float[COMPASS_RING_SEGMENTS + 1];
+    private static final PrefixStyle[] PREFIX_STYLES = PrefixStyle.values();
+    private static final int[] SCRATCH_TEXT_BB = new int[4];
+    private static final int[] SCRATCH_COMPASS_BB = new int[4];
+    private static boolean compassNudgeCacheValid = false;
+    private static int lastSanitizedCoordsW;
+    private static int lastSanitizedCoordsH;
+    private static int lastSanitizedPadLeft;
+    private static int lastSanitizedPadUp;
+    private static int lastSanitizedNudgeX;
+    private static int lastSanitizedNudgeY;
+    private static int lastSanitizedLayoutPadPx;
+    private static World cachedBiomeWorld;
+    private static int cachedBiomeBlockX = Integer.MIN_VALUE;
+    private static int cachedBiomeBlockZ = Integer.MIN_VALUE;
+    private static String cachedBiomeName = "";
+    private static boolean bufferedImageFieldSearched = false;
+    private static Field cachedBufferedImageField = null;
+    private static ITextureObject lastAtlasTexObj = null;
+    private static float lastAtlasDim = SKIN_ATLAS_SIZE;
+
+    static {
+        for (int i = 0; i <= COMPASS_RING_SEGMENTS; i++) {
+            double ang = (Math.PI * 2.0 * i) / COMPASS_RING_SEGMENTS;
+            COMPASS_RING_COS[i] = (float) Math.cos(ang);
+            COMPASS_RING_SIN[i] = (float) Math.sin(ang);
+        }
+    }
+
     private MoreHudCoordsFeature() {
     }
 
@@ -121,17 +154,17 @@ public final class MoreHudCoordsFeature {
                 drawBackgroundRect(leftX, topY, 0, VERTICAL_BG_TOP_INSET, layout.width, layout.height, bg);
             } else if (ConfigManager.isMoreHudCoordsCompassOnly()) {
                 CompassGeom geom = measureCompassGeomForLayout(fr, layout);
-                int[] compassBb = new int[4];
-                compassPartUnscaledBounds(geom, compassBb);
-                drawBackgroundRect(leftX, topY, compassBb[0], compassBb[1], compassBb[2], compassBb[3], bg);
+                compassPartUnscaledBounds(geom, SCRATCH_COMPASS_BB);
+                drawBackgroundRect(leftX, topY, SCRATCH_COMPASS_BB[0], SCRATCH_COMPASS_BB[1],
+                        SCRATCH_COMPASS_BB[2], SCRATCH_COMPASS_BB[3], bg);
             } else {
-                int[] textBb = new int[4];
-                textBlockUnscaledBounds(fr, layout, textBb);
-                drawBackgroundRect(leftX, topY, textBb[0], textBb[1], textBb[2], textBb[3], bg);
+                textBlockUnscaledBounds(fr, layout, SCRATCH_TEXT_BB);
+                drawBackgroundRect(leftX, topY, SCRATCH_TEXT_BB[0], SCRATCH_TEXT_BB[1],
+                        SCRATCH_TEXT_BB[2], SCRATCH_TEXT_BB[3], bg);
                 CompassGeom geom = measureCompassGeomForLayout(fr, layout);
-                int[] compassBb = new int[4];
-                compassPartUnscaledBounds(geom, compassBb);
-                drawBackgroundRect(leftX, topY, compassBb[0], compassBb[1], compassBb[2], compassBb[3], bg);
+                compassPartUnscaledBounds(geom, SCRATCH_COMPASS_BB);
+                drawBackgroundRect(leftX, topY, SCRATCH_COMPASS_BB[0], SCRATCH_COMPASS_BB[1],
+                        SCRATCH_COMPASS_BB[2], SCRATCH_COMPASS_BB[3], bg);
             }
         }
         double px = preview ? PREVIEW_X : mc.thePlayer.posX;
@@ -486,6 +519,7 @@ public final class MoreHudCoordsFeature {
         int ty = y + layout.padUp;
         int valueX = axisValueX(fr, tx, layout.prefixColW);
         int lineH = fr.FONT_HEIGHT;
+        HudGlState.restoreForOverlayText();
         ty = drawAxisRow(fr, tx, valueX, ty, "X", sx, prefixCol, textCol, shadow);
         ty = drawAxisRow(fr, tx, valueX, ty, "Y", sy, prefixCol, textCol, shadow);
         ty = drawAxisRow(fr, tx, valueX, ty, "Z", sz, prefixCol, textCol, shadow);
@@ -544,21 +578,17 @@ public final class MoreHudCoordsFeature {
         sanitizeCompassNudgeForLayout(fr, layout);
         CompassGeom geom = measureCompassGeomForLayout(fr, layout);
 
-        List<DepthPass> passes = new ArrayList<DepthPass>(4);
-        passes.add(new DepthPass(DRAW_COORDS, DEPTH_TIE_COORDS, new Runnable() {
-            @Override
-            public void run() {
-                int rowY = ty;
-                rowY = drawAxisRow(fr, tx, valueX, rowY, "X", sx, prefixCol, textCol, shadow);
-                rowY = drawAxisRow(fr, tx, valueX, rowY, "Y", sy, prefixCol, textCol, shadow);
-                rowY = drawAxisRow(fr, tx, valueX, rowY, "Z", sz, prefixCol, textCol, shadow);
-                if (ConfigManager.isMoreHudCoordsBiome()) {
-                    drawText(fr, biomeName(mc, preview), tx, rowY + BIOME_TOP_GAP_PX, biomeCol, shadow);
-                }
-            }
-        }));
-        appendCompassDepthPasses(mc, fr, x, y, geom, cardinalCol, ringCol, dotCol, shadow, preview, passes);
-        runDepthPasses(passes);
+        // Fixed draw order: COORDS (150) -> RING (200) -> DOT (210) -> CARDINALS (250)
+        HudGlState.restoreForOverlayText();
+        int rowY = ty;
+        rowY = drawAxisRow(fr, tx, valueX, rowY, "X", sx, prefixCol, textCol, shadow);
+        rowY = drawAxisRow(fr, tx, valueX, rowY, "Y", sy, prefixCol, textCol, shadow);
+        rowY = drawAxisRow(fr, tx, valueX, rowY, "Z", sz, prefixCol, textCol, shadow);
+        if (ConfigManager.isMoreHudCoordsBiome()) {
+            drawText(fr, biomeName(mc, preview), tx, rowY + BIOME_TOP_GAP_PX, biomeCol, shadow);
+        }
+        drawCompassParts(mc, fr, x, y, geom, cardinalCol, ringCol, dotCol, shadow, preview);
+        resetHudTextureColor();
     }
 
     /** Correct saved nudges that would draw the compass over the coords text column. */
@@ -566,94 +596,65 @@ public final class MoreHudCoordsFeature {
         if (ConfigManager.isMoreHudCoordsVertical() || ConfigManager.isMoreHudCoordsCompassOnly()) {
             return;
         }
-        int[] bounds = compassNudgeBoundsUnscaled(fr, layout);
-        int nx = clampInt(ConfigManager.getMoreHudCoordsCompassNudgeX(), bounds[0], bounds[1]);
-        int ny = clampInt(ConfigManager.getMoreHudCoordsCompassNudgeY(), bounds[2], bounds[3]);
-        int[] clamped = clampCompassNudgeAvoidTextOverlap(fr, layout, nx, ny);
-        if (clamped[0] != ConfigManager.getMoreHudCoordsCompassNudgeX()
-                || clamped[1] != ConfigManager.getMoreHudCoordsCompassNudgeY()) {
-            ConfigManager.setMoreHudCoordsCompassNudge(clamped[0], clamped[1]);
+        int nudgeX = ConfigManager.getMoreHudCoordsCompassNudgeX();
+        int nudgeY = ConfigManager.getMoreHudCoordsCompassNudgeY();
+        int padPx = compassLayoutPadPx();
+        if (compassNudgeCacheValid
+                && layout.coordsBlockW == lastSanitizedCoordsW
+                && layout.coordsBlockH == lastSanitizedCoordsH
+                && layout.padLeft == lastSanitizedPadLeft
+                && layout.padUp == lastSanitizedPadUp
+                && nudgeX == lastSanitizedNudgeX
+                && nudgeY == lastSanitizedNudgeY
+                && padPx == lastSanitizedLayoutPadPx) {
+            return;
         }
+        int[] bounds = compassNudgeBoundsUnscaled(fr, layout);
+        int nx = clampInt(nudgeX, bounds[0], bounds[1]);
+        int ny = clampInt(nudgeY, bounds[2], bounds[3]);
+        int[] clamped = clampCompassNudgeAvoidTextOverlap(fr, layout, nx, ny);
+        if (clamped[0] != nudgeX || clamped[1] != nudgeY) {
+            ConfigManager.setMoreHudCoordsCompassNudge(clamped[0], clamped[1]);
+            nudgeX = clamped[0];
+            nudgeY = clamped[1];
+        }
+        lastSanitizedCoordsW = layout.coordsBlockW;
+        lastSanitizedCoordsH = layout.coordsBlockH;
+        lastSanitizedPadLeft = layout.padLeft;
+        lastSanitizedPadUp = layout.padUp;
+        lastSanitizedNudgeX = nudgeX;
+        lastSanitizedNudgeY = nudgeY;
+        lastSanitizedLayoutPadPx = padPx;
+        compassNudgeCacheValid = true;
     }
 
     private static void drawCompass(Minecraft mc, FontRenderer fr, int anchorX, int anchorY, CompassGeom geom,
             int cardinalCol, int ringCol, int dotCol, boolean shadow, boolean preview) {
-        List<DepthPass> passes = new ArrayList<DepthPass>(3);
-        appendCompassDepthPasses(mc, fr, anchorX, anchorY, geom, cardinalCol, ringCol, dotCol, shadow, preview,
-                passes);
-        runDepthPasses(passes);
+        drawCompassParts(mc, fr, anchorX, anchorY, geom, cardinalCol, ringCol, dotCol, shadow, preview);
         resetHudTextureColor();
     }
 
-    private static void appendCompassDepthPasses(Minecraft mc, FontRenderer fr, int anchorX, int anchorY,
-            final CompassGeom geom, final int cardinalCol, final int ringCol, final int dotCol, final boolean shadow,
-            final boolean preview, List<DepthPass> passes) {
-        final int ringRadius = geom.radius + ConfigManager.getMoreHudCoordsCompassRingRadiusOffset();
-        final int dotOrbitExtra = ConfigManager.getMoreHudCoordsCompassDotOrbitOffset();
-        final CompassGeom screenGeom = new CompassGeom(anchorX + geom.cx, anchorY + geom.cy, geom.radius, geom.boundsW,
+    private static void drawCompassParts(Minecraft mc, FontRenderer fr, int anchorX, int anchorY,
+            CompassGeom geom, int cardinalCol, int ringCol, int dotCol, boolean shadow, boolean preview) {
+        int ringRadius = geom.radius + ConfigManager.getMoreHudCoordsCompassRingRadiusOffset();
+        int dotOrbitExtra = ConfigManager.getMoreHudCoordsCompassDotOrbitOffset();
+        CompassGeom screenGeom = new CompassGeom(anchorX + geom.cx, anchorY + geom.cy, geom.radius, geom.boundsW,
                 geom.boundsH, geom.lineH);
-        final float cx = screenGeom.cx;
-        final float cy = screenGeom.cy;
-        final int headSize = fr.FONT_HEIGHT;
-        passes.add(new DepthPass(DRAW_RING, DEPTH_TIE_RING, new Runnable() {
-            @Override
-            public void run() {
-                HudGlState.restoreForOverlayText();
-                drawCompassRing(cx, cy, ringRadius, ringCol);
-            }
-        }));
-        passes.add(new DepthPass(DRAW_DOT, DEPTH_TIE_DOT, new Runnable() {
-            @Override
-            public void run() {
-                HudGlState.restoreForOverlayText();
-                drawCompassHeadingDot(cx, cy, ringRadius, resolveYaw(mc, preview), dotCol, dotOrbitExtra);
-                if (ConfigManager.isMoreHudCoordsShowFace()) {
-                    resetHudTextureColor();
-                    HudGlState.restoreForOverlayText();
-                    GlStateManager.disableDepth();
-                    GlStateManager.depthMask(false);
-                    drawPlayerHead(mc, Math.round(cx - headSize / 2.0F), Math.round(cy - headSize / 2.0F), headSize);
-                    GlStateManager.depthMask(true);
-                    GlStateManager.enableDepth();
-                }
-            }
-        }));
-        passes.add(new DepthPass(DRAW_CARDINALS, DEPTH_TIE_CARDINAL, new Runnable() {
-            @Override
-            public void run() {
-                HudGlState.restoreForOverlayText();
-                drawCompassCardinals(fr, screenGeom, cardinalCol, shadow);
-            }
-        }));
+        float cx = screenGeom.cx;
+        float cy = screenGeom.cy;
+        int headSize = fr.FONT_HEIGHT;
+
+        drawCompassRing(cx, cy, ringRadius, ringCol);
+        drawCompassHeadingDot(cx, cy, ringRadius, resolveYaw(mc, preview), dotCol, dotOrbitExtra);
+        if (ConfigManager.isMoreHudCoordsShowFace()) {
+            drawPlayerHead(mc, Math.round(cx - headSize / 2.0F), Math.round(cy - headSize / 2.0F), headSize);
+        }
+        HudGlState.restoreForOverlayText();
+        drawCompassCardinals(fr, screenGeom, cardinalCol, shadow);
     }
 
     public static boolean usesCompassRingLayout() {
         return ConfigManager.isMoreHudCoordsCompassLayout() || ConfigManager.isMoreHudCoordsCompassOnly();
-    }
-
-    private static void runDepthPasses(List<DepthPass> passes) {
-        Collections.sort(passes, new Comparator<DepthPass>() {
-            @Override
-            public int compare(DepthPass a, DepthPass b) {
-                int c = Integer.compare(a.depth, b.depth);
-                return c != 0 ? c : Integer.compare(a.tie, b.tie);
-            }
-        });
-        for (DepthPass pass : passes) {
-            pass.draw.run();
-        }
-    }
-
-    private static final class DepthPass {
-        final int depth;
-        final int tie;
-        final Runnable draw;
-
-        DepthPass(int depth, int tie, Runnable draw) {
-            this.depth = depth;
-            this.tie = tie;
-            this.draw = draw;
-        }
     }
 
     /**
@@ -738,17 +739,30 @@ public final class MoreHudCoordsFeature {
 
         beginHudVectorDraw();
         GlStateManager.color(r, g, b, 0.95f);
-        int segments = 96;
         GL11.glBegin(GL11.GL_TRIANGLE_STRIP);
-        for (int i = 0; i <= segments; i++) {
-            double ang = (Math.PI * 2.0 * i) / segments;
-            float cos = (float) Math.cos(ang);
-            float sin = (float) Math.sin(ang);
+        for (int i = 0; i <= COMPASS_RING_SEGMENTS; i++) {
+            float cos = COMPASS_RING_COS[i];
+            float sin = COMPASS_RING_SIN[i];
             GL11.glVertex2f(cx + cos * outerR, cy + sin * outerR);
             GL11.glVertex2f(cx + cos * innerR, cy + sin * innerR);
         }
         GL11.glEnd();
         endHudVectorDraw();
+    }
+
+    static int discRowSpan(int radius, int dy) {
+        if (radius <= 0 || dy < -radius || dy > radius) {
+            return -1;
+        }
+        int rem = radius * radius - dy * dy;
+        int span = (int) Math.sqrt(rem);
+        while ((span + 1) * (span + 1) <= rem) {
+            span++;
+        }
+        while (span * span > rem) {
+            span--;
+        }
+        return span;
     }
 
     /**
@@ -763,33 +777,42 @@ public final class MoreHudCoordsFeature {
         float orbitR = ringRadius + COMPASS_RING_LINE_WIDTH * 0.5f + orbitExtraPx;
         float dotX = cx + sin * orbitR;
         float dotY = cy - cos * orbitR;
-        int fill = 0xFF000000 | (dotRgb & 0xFFFFFF);
         int px = Math.round(dotX);
         int py = Math.round(dotY);
         int pr = Math.max(2, Math.min(3, (ringRadius + 4) / 9));
 
-        HudGlState.restoreForOverlayText();
-        GlStateManager.enableTexture2D();
-        GlStateManager.disableDepth();
-        GlStateManager.depthMask(false);
-        drawDisc1px(px, py, pr + 1, 0xFF000000);
-        drawDisc1px(px, py, pr, fill);
-        GlStateManager.depthMask(true);
-        GlStateManager.enableDepth();
-        resetHudTextureColor();
+        // Batch outer black outline disc and inner colored disc scanlines into a single GL_QUADS draw
+        beginHudVectorDraw();
+        Tessellator tess = Tessellator.getInstance();
+        WorldRenderer wr = tess.getWorldRenderer();
+        wr.begin(7, DefaultVertexFormats.POSITION_COLOR);
+        appendDiscScanlines(wr, px, py, pr + 1, 0.0F, 0.0F, 0.0F, 1.0F);
+        float dr = ((dotRgb >> 16) & 0xFF) / 255.0F;
+        float dg = ((dotRgb >> 8) & 0xFF) / 255.0F;
+        float db = (dotRgb & 0xFF) / 255.0F;
+        appendDiscScanlines(wr, px, py, pr, dr, dg, db, 1.0F);
+        tess.draw();
+        endHudVectorDraw();
     }
 
-    private static void drawDisc1px(int centerX, int centerY, int radius, int argb) {
+    private static void appendDiscScanlines(WorldRenderer wr, int centerX, int centerY, int radius,
+            float r, float g, float b, float a) {
         if (radius <= 0) {
             return;
         }
-        int r2 = radius * radius;
         for (int dy = -radius; dy <= radius; dy++) {
-            for (int dx = -radius; dx <= radius; dx++) {
-                if (dx * dx + dy * dy <= r2) {
-                    Gui.drawRect(centerX + dx, centerY + dy, centerX + dx + 1, centerY + dy + 1, argb);
-                }
+            int span = discRowSpan(radius, dy);
+            if (span < 0) {
+                continue;
             }
+            int left = centerX - span;
+            int right = centerX + span + 1;
+            int top = centerY + dy;
+            int bottom = top + 1;
+            wr.pos(left, bottom, 0.0D).color(r, g, b, a).endVertex();
+            wr.pos(right, bottom, 0.0D).color(r, g, b, a).endVertex();
+            wr.pos(right, top, 0.0D).color(r, g, b, a).endVertex();
+            wr.pos(left, top, 0.0D).color(r, g, b, a).endVertex();
         }
     }
 
@@ -1018,9 +1041,15 @@ public final class MoreHudCoordsFeature {
         }
         ITextureObject tex = mc.getTextureManager().getTexture(skin);
         if (tex instanceof ThreadDownloadImageData) {
+            if (tex == lastAtlasTexObj) {
+                return lastAtlasDim;
+            }
             BufferedImage img = readBufferedImageField((ThreadDownloadImageData) tex);
             if (img != null) {
-                return Math.max(img.getWidth(), img.getHeight());
+                float dim = Math.max(img.getWidth(), img.getHeight());
+                lastAtlasTexObj = tex;
+                lastAtlasDim = dim;
+                return dim;
             }
         }
         return SKIN_ATLAS_SIZE;
@@ -1087,16 +1116,31 @@ public final class MoreHudCoordsFeature {
     }
 
     private static BufferedImage readBufferedImageField(ThreadDownloadImageData dl) {
-        for (String name : new String[]{"bufferedImage", "field_110560_d"}) {
-            try {
-                Field f = dl.getClass().getDeclaredField(name);
-                f.setAccessible(true);
-                Object v = f.get(dl);
-                if (v instanceof BufferedImage) {
-                    return (BufferedImage) v;
+        if (dl == null) {
+            return null;
+        }
+        if (!bufferedImageFieldSearched) {
+            bufferedImageFieldSearched = true;
+            for (String name : new String[]{"bufferedImage", "field_110560_d"}) {
+                try {
+                    Field f = dl.getClass().getDeclaredField(name);
+                    f.setAccessible(true);
+                    cachedBufferedImageField = f;
+                    break;
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
+        }
+        Field f = cachedBufferedImageField;
+        if (f == null) {
+            return null;
+        }
+        try {
+            Object v = f.get(dl);
+            if (v instanceof BufferedImage) {
+                return (BufferedImage) v;
+            }
+        } catch (Throwable ignored) {
         }
         return null;
     }
@@ -1280,11 +1324,10 @@ public final class MoreHudCoordsFeature {
 
     public static PrefixStyle prefixStyleFromConfig() {
         int i = ConfigManager.getMoreHudCoordsPrefixStyle();
-        PrefixStyle[] values = PrefixStyle.values();
-        if (i < 0 || i >= values.length) {
+        if (i < 0 || i >= PREFIX_STYLES.length) {
             return PrefixStyle.REGULAR;
         }
-        return values[i];
+        return PREFIX_STYLES[i];
     }
 
     public static String formatCoord(double value) {
@@ -1364,9 +1407,19 @@ public final class MoreHudCoordsFeature {
         if (player == null || mc.theWorld == null) {
             return "";
         }
+        int bx = (int) Math.floor(player.posX);
+        int bz = (int) Math.floor(player.posZ);
+        if (mc.theWorld == cachedBiomeWorld && bx == cachedBiomeBlockX && bz == cachedBiomeBlockZ) {
+            return cachedBiomeName;
+        }
         BlockPos pos = new BlockPos(player.posX, player.posY, player.posZ);
         BiomeGenBase biome = mc.theWorld.getBiomeGenForCoords(pos);
-        return biome != null && biome.biomeName != null ? biome.biomeName : "";
+        String name = biome != null && biome.biomeName != null ? biome.biomeName : "";
+        cachedBiomeWorld = mc.theWorld;
+        cachedBiomeBlockX = bx;
+        cachedBiomeBlockZ = bz;
+        cachedBiomeName = name;
+        return name;
     }
 
     private static int axisValueX(FontRenderer fr, int prefixX, int prefixColW) {
@@ -1399,7 +1452,6 @@ public final class MoreHudCoordsFeature {
         if (text == null || text.isEmpty()) {
             return;
         }
-        HudGlState.restoreForOverlayText();
         int rgb = color & 0xFFFFFF;
         if (shadow) {
             fr.drawStringWithShadow(text, x, y, rgb);

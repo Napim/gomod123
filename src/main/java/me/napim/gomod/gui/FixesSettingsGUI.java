@@ -28,6 +28,7 @@ public class FixesSettingsGUI extends GuiScreen {
     private GuiButton thunderRenderFixButton;
     private GuiButton forceReplayHealthTagsButton;
     private GuiButton blitzRektHitboxButton;
+    private GuiButton blitzPregameViewButton;
     private GuiButton unbotheredTauntButton;
     private int scroll, contentTop, contentBottom, maxScroll;
     private GuiButton backButton;
@@ -44,7 +45,9 @@ public class FixesSettingsGUI extends GuiScreen {
         int sh = sr.getScaledHeight();
         int backY = GuiHeader.backButtonY(sh, BUTTON_HEIGHT);
         int titleBottom = GuiHeader.STANDARD_TITLE_Y + fontRendererObj.FONT_HEIGHT + 14;
-        int controlCount = 6 + (GomodFixes.isWeaveRuntime() ? 1 : 0);
+        boolean weave = GomodFixes.isWeaveRuntime();
+        boolean pregameViewAvailable = GomodFixes.isBlitzPregameViewAvailable();
+        int controlCount = 6 + (weave ? 1 : 0) + (pregameViewAvailable ? 1 : 0);
         int controlGap = Math.min(GAP, Math.max(2,
                 (backY - 10 - titleBottom - BUTTON_HEIGHT * controlCount) / (controlCount - 1)));
         int maxFirstY = backY - 10 - BUTTON_HEIGHT * controlCount - controlGap * (controlCount - 1);
@@ -66,12 +69,17 @@ public class FixesSettingsGUI extends GuiScreen {
                 toggleText("Unbothered taunt", ConfigManager.isUnbotheredTauntEnabled()));
         y += BUTTON_HEIGHT + controlGap;
         forceReplayHealthTagsButton = null;
-        if (GomodFixes.isWeaveRuntime()) {
+        if (weave) {
             forceReplayHealthTagsButton = new GuiButton(5, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
                     getForceReplayHealthTagsText());
+            y += BUTTON_HEIGHT + controlGap;
         }
         blitzRektHitboxButton = new GuiButton(9, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getBlitzRektHitboxText());
+        y += BUTTON_HEIGHT + controlGap;
+        blitzPregameViewButton = pregameViewAvailable
+                ? new GuiButton(10, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT, getBlitzPregameViewText())
+                : null;
         backButton = new GuiButton(0, cx - BUTTON_WIDTH / 2, backY, BUTTON_WIDTH, BUTTON_HEIGHT,
                 EnumChatFormatting.GRAY + "Back");
 
@@ -86,6 +94,9 @@ public class FixesSettingsGUI extends GuiScreen {
         }
         if (blitzRektHitboxButton != null) {
             buttonList.add(blitzRektHitboxButton);
+        }
+        if (blitzPregameViewButton != null) {
+            buttonList.add(blitzPregameViewButton);
         }
         buttonList.add(backButton);
         contentTop = titleBottom;
@@ -187,6 +198,12 @@ public class FixesSettingsGUI extends GuiScreen {
                     blitzRektHitboxButton.displayString = getBlitzRektHitboxText();
                 }
                 break;
+            case 10:
+                if (blitzPregameViewButton != null) {
+                    GomodFixes.setBlitzPregameViewEnabled(!GomodFixes.isBlitzPregameViewEnabled());
+                    blitzPregameViewButton.displayString = getBlitzPregameViewText();
+                }
+                break;
             default:
                 break;
         }
@@ -225,6 +242,12 @@ public class FixesSettingsGUI extends GuiScreen {
     private String getBlitzRektHitboxText() {
         return EnumChatFormatting.WHITE + "Blitz #rekt hitbox: "
                 + (GomodFixes.isBlitzRektHitboxOverlayEnabled()
+                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
+    }
+
+    private String getBlitzPregameViewText() {
+        return EnumChatFormatting.WHITE + "Blitz pregame view: "
+                + (GomodFixes.isBlitzPregameViewEnabled()
                 ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
     }
 
@@ -275,6 +298,14 @@ public class FixesSettingsGUI extends GuiScreen {
                     EnumChatFormatting.AQUA + "Blitz #rekt hitbox",
                     EnumChatFormatting.GRAY + "Outlines the aiming and fishing-hook collision area of nearby #rekt holograms.",
                     EnumChatFormatting.GRAY + "Visual only; it does not change combat behavior.");
+            return;
+        }
+        if (blitzPregameViewButton != null && isMouseOver(blitzPregameViewButton, mouseX, mouseY)) {
+            drawTooltip(mouseX, mouseY,
+                    EnumChatFormatting.AQUA + "Blitz pregame view",
+                    EnumChatFormatting.GRAY + "Visually lifts supported buried Blitz pregame lobbies",
+                    EnumChatFormatting.GRAY + "into the live game map around you.",
+                    EnumChatFormatting.DARK_GRAY + "Use /pregameview to configure offsets, blocks, or replay testing.");
         }
     }
 

@@ -424,7 +424,12 @@ public final class GoStatsBlitzClient {
                 if (root == null || !root.isJsonObject()) {
                     throw new Exception("gostats123 returned invalid JSON");
                 }
-                return root.getAsJsonObject();
+                JsonObject result = root.getAsJsonObject();
+                try {
+                    TeamSpamManager.syncFromGoStatsPlayerJson(result);
+                } catch (Throwable ignored) {
+                }
+                return result;
             }
         } finally {
             connection.disconnect();

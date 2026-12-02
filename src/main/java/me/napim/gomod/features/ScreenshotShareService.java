@@ -84,6 +84,7 @@ public final class ScreenshotShareService {
 
                     PostResult result = post(ConfigManager.getGlobalChatEndpoint(), payload);
                     if (result.ok) {
+                        recordSentScreenshot(targetDisplay, sender, latest.getName(), bytes);
                         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN
                                 + "Shared screenshot with " + EnumChatFormatting.AQUA + targetDisplay
                                 + EnumChatFormatting.GREEN + " (" + latest.getName() + ").");
@@ -146,6 +147,7 @@ public final class ScreenshotShareService {
                     payload.addProperty("ts", System.currentTimeMillis());
                     PostResult result = post(ConfigManager.getGlobalChatEndpoint(), payload);
                     if (result.ok) {
+                        recordSentScreenshot(targetDisplay, sender, fileName, imageBytes);
                         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN
                                 + "Shared edited screenshot with " + EnumChatFormatting.AQUA + targetDisplay
                                 + EnumChatFormatting.GREEN + ".");
@@ -213,7 +215,7 @@ public final class ScreenshotShareService {
                     payload.addProperty("ts", System.currentTimeMillis());
                     PostResult result = post(ConfigManager.getGlobalChatEndpoint(), payload);
                     if (result.ok) {
-                        GomodSocialChat.onScreenshotSent(targetDisplay, latest.getName());
+                        recordSentScreenshot(targetDisplay, sender, latest.getName(), bytes);
                         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN
                                 + "Sent screenshot to " + EnumChatFormatting.AQUA + targetDisplay
                                 + EnumChatFormatting.GREEN + ".");
@@ -226,6 +228,18 @@ public final class ScreenshotShareService {
                 }
             }
         }, "GomodScreenshotShareFile").start();
+    }
+
+    private static void recordSentScreenshot(String peer, String sender, String fileName, byte[] bytes) {
+        String archiveId = "";
+        try {
+            archiveId = PlayerScreenshotFiles.archiveSentScreenshot(
+                    PlayerScreenshotFiles.getSentScreenshotsDir(), fileName, bytes);
+        } catch (java.io.IOException | SecurityException e) {
+            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW
+                    + "Screenshot sent, but GoMod could not save a copy for the conversation.");
+        }
+        GomodSocialChat.onScreenshotSent(peer, sender, System.currentTimeMillis(), fileName, archiveId);
     }
 
     private static File findLatestScreenshot() {

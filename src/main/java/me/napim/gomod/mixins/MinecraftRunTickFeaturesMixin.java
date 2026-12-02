@@ -6,6 +6,7 @@ import me.napim.gomod.features.ChestDumpLogger;
 import me.napim.gomod.features.ClientTickHub;
 import me.napim.gomod.features.BlockVerticalLoadClip;
 import me.napim.gomod.features.GomodMenuSettings;
+import me.napim.gomod.features.PauseMenuButtonFallback;
 import me.napim.gomod.features.ScreenshotChatPrompt;
 import me.napim.gomod.features.SelfOpacity;
 import me.napim.gomod.features.TabPerformanceDebug;
@@ -56,6 +57,12 @@ public abstract class MinecraftRunTickFeaturesMixin {
         if (world == null) {
             me.napim.gomod.features.Selfie.resetCameraForReconnect();
         }
+    }
+
+    /** The ESC entry point identifies pause screens even when a client replaces vanilla's menu class and labels. */
+    @Inject(method = {"displayInGameMenu"}, at = @At("RETURN"), require = 0)
+    private void gomod$markEscapeOpenedPauseScreen(CallbackInfo ci) {
+        PauseMenuButtonFallback.markEscapeOpenedScreen((Minecraft) (Object) this);
     }
 
     /** Screenshot keybind: rising edge arms a delayed share-row fallback when {@code ScreenShotHelper} hooks miss. */
@@ -267,6 +274,14 @@ public abstract class MinecraftRunTickFeaturesMixin {
         }
         try {
             me.napim.gomod.features.BlitzPregamePlayerToggle.onClientTick((Minecraft) (Object) this);
+        } catch (Throwable ignored) {
+        }
+        try {
+            me.napim.gomod.features.ChestRouteReplayHotbar.onClientTick((Minecraft) (Object) this);
+        } catch (Throwable ignored) {
+        }
+        try {
+            me.napim.gomod.features.BlitzPregameView.onClientTick((Minecraft) (Object) this);
         } catch (Throwable ignored) {
         }
         try {

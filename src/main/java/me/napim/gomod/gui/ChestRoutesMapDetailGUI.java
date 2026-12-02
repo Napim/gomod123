@@ -22,7 +22,7 @@ import java.util.List;
 public class ChestRoutesMapDetailGUI extends GuiScreen {
     private static final int ROUTE_ROW_HEIGHT = 25;
     private static final int BUTTON_HEIGHT = 20;
-    private static final int CONTENT_MAX_WIDTH = 415;
+    private static final int CONTENT_MAX_WIDTH = 470;
     private static final int TOOLBAR_GAP = 5;
     private static final int TOOLBAR_TO_LIST_GAP = 10;
     private static final int MIN_CONTENT_TOP = 56;
@@ -30,9 +30,19 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
     private static final int ROW_BUTTON_GAP = 4;
     private static final long CONFIRM_TIMEOUT_MS = 4000L;
 
+    private static final int BTN_W_TOGGLE = 44;
+    private static final int BTN_W_MAIN = 50;
+    private static final int BTN_W_EDIT = 44;
+    private static final int BTN_W_RENAME = 46;
+    private static final int BTN_W_DELETE = 52;
+    private static final int ROW_BUTTONS_TOTAL_WIDTH =
+            BTN_W_TOGGLE + BTN_W_MAIN + BTN_W_EDIT + BTN_W_RENAME + BTN_W_DELETE + ROW_BUTTON_GAP * 4;
+
     private static final int BASE_TOGGLE_ID = 4000;
     private static final int BASE_MAIN_ID = 5000;
+    private static final int BASE_RENAME_ID = 6000;
     private static final int BASE_DELETE_ID = 7000;
+    private static final int BASE_EDIT_ID = 8000;
 
     private final GuiScreen parent;
     private final String mapKey;
@@ -49,6 +59,8 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
 
     private int pendingDeleteIndex = -1;
     private long pendingDeleteExpiresMs = 0L;
+    private int pendingEditIndex = -1;
+    private long pendingEditExpiresMs = 0L;
     private boolean pendingDeleteMap = false;
     private long pendingDeleteMapExpiresMs = 0L;
 
@@ -107,15 +119,21 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
 
         for (int i = 0; i < rows.size(); i++) {
             RouteRow row = rows.get(i);
-            GuiButton delBtn = new GuiButton(BASE_DELETE_ID + i, 0, 0, 52, BUTTON_HEIGHT,
+            GuiButton delBtn = new GuiButton(BASE_DELETE_ID + i, 0, 0, BTN_W_DELETE, BUTTON_HEIGHT,
                     EnumChatFormatting.RED + "Del");
-            GuiButton toggleBtn = new GuiButton(BASE_TOGGLE_ID + i, 0, 0, 58, BUTTON_HEIGHT,
+            GuiButton renameBtn = new GuiButton(BASE_RENAME_ID + i, 0, 0, BTN_W_RENAME, BUTTON_HEIGHT,
+                    EnumChatFormatting.AQUA + "Rename");
+            GuiButton editBtn = new GuiButton(BASE_EDIT_ID + i, 0, 0, BTN_W_EDIT, BUTTON_HEIGHT,
+                    EnumChatFormatting.GOLD + "Edit");
+            GuiButton toggleBtn = new GuiButton(BASE_TOGGLE_ID + i, 0, 0, BTN_W_TOGGLE, BUTTON_HEIGHT,
                     row.loaded ? EnumChatFormatting.GREEN + "Shown" : EnumChatFormatting.RED + "Hidden");
-            GuiButton mainBtn = new GuiButton(BASE_MAIN_ID + i, 0, 0, 58, BUTTON_HEIGHT,
+            GuiButton mainBtn = new GuiButton(BASE_MAIN_ID + i, 0, 0, BTN_W_MAIN, BUTTON_HEIGHT,
                     row.isMain ? EnumChatFormatting.WHITE + "Main" : EnumChatFormatting.GRAY + "Set Main");
             mainBtn.enabled = !row.isMain;
 
             buttonList.add(delBtn);
+            buttonList.add(renameBtn);
+            buttonList.add(editBtn);
             buttonList.add(toggleBtn);
             buttonList.add(mainBtn);
         }
@@ -130,6 +148,8 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
     private void clearPendingConfirmations() {
         pendingDeleteIndex = -1;
         pendingDeleteExpiresMs = 0L;
+        pendingEditIndex = -1;
+        pendingEditExpiresMs = 0L;
         pendingDeleteMap = false;
         pendingDeleteMapExpiresMs = 0L;
     }
@@ -216,9 +236,11 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
 
         for (int i = 0; i < rows.size(); i++) {
             GuiButton del = findButton(BASE_DELETE_ID + i);
+            GuiButton rename = findButton(BASE_RENAME_ID + i);
+            GuiButton edit = findButton(BASE_EDIT_ID + i);
             GuiButton toggle = findButton(BASE_TOGGLE_ID + i);
             GuiButton main = findButton(BASE_MAIN_ID + i);
-            if (del == null || toggle == null || main == null) {
+            if (del == null || rename == null || edit == null || toggle == null || main == null) {
                 continue;
             }
             int rowY = listTop + i * ROUTE_ROW_HEIGHT - scrollOff;
@@ -231,6 +253,15 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
                     ? EnumChatFormatting.RED + "" + EnumChatFormatting.BOLD + "Confirm?"
                     : EnumChatFormatting.RED + "Del";
 
+            rename.visible = vis;
+            rename.enabled = vis;
+
+            edit.visible = vis;
+            edit.enabled = vis;
+            edit.displayString = (pendingEditIndex == i)
+                    ? EnumChatFormatting.YELLOW + "" + EnumChatFormatting.BOLD + "Load?"
+                    : EnumChatFormatting.GOLD + "Edit";
+
             toggle.visible = vis;
             toggle.enabled = vis;
 
@@ -240,7 +271,11 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
             if (vis) {
                 del.xPosition = colRight - del.width;
                 del.yPosition = buttonY;
-                main.xPosition = del.xPosition - ROW_BUTTON_GAP - main.width;
+                rename.xPosition = del.xPosition - ROW_BUTTON_GAP - rename.width;
+                rename.yPosition = buttonY;
+                edit.xPosition = rename.xPosition - ROW_BUTTON_GAP - edit.width;
+                edit.yPosition = buttonY;
+                main.xPosition = edit.xPosition - ROW_BUTTON_GAP - main.width;
                 main.yPosition = buttonY;
                 toggle.xPosition = main.xPosition - ROW_BUTTON_GAP - toggle.width;
                 toggle.yPosition = buttonY;
@@ -253,6 +288,9 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
         long now = System.currentTimeMillis();
         if (pendingDeleteIndex >= 0 && now > pendingDeleteExpiresMs) {
             pendingDeleteIndex = -1;
+        }
+        if (pendingEditIndex >= 0 && now > pendingEditExpiresMs) {
+            pendingEditIndex = -1;
         }
         if (pendingDeleteMap && now > pendingDeleteMapExpiresMs) {
             pendingDeleteMap = false;
@@ -294,7 +332,7 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
                     width, emptyY + 14, 0xAAAAAA);
         } else {
             int scrollOff = scroll.getOffset();
-            int maxTextWidth = Math.max(80, colW - 190);
+            int maxTextWidth = Math.max(40, colW - ROW_BUTTONS_TOTAL_WIDTH - 14);
             for (int i = 0; i < rows.size(); i++) {
                 int rowY = listTop + i * ROUTE_ROW_HEIGHT - scrollOff;
                 int buttonY = rowY + (ROUTE_ROW_HEIGHT - BUTTON_HEIGHT) / 2;
@@ -350,6 +388,20 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
             return;
         }
         for (int i = 0; i < rows.size(); i++) {
+            GuiButton edit = findButton(BASE_EDIT_ID + i);
+            if (edit != null && edit.visible && isMouseOver(edit, mouseX, mouseY)) {
+                List<String> lines = new ArrayList<>();
+                if (pendingEditIndex == i) {
+                    lines.add(EnumChatFormatting.YELLOW + "Replace unsaved draft ("
+                            + ChestRouteManager.getDraftSize() + " checkpoints)?");
+                    lines.add(EnumChatFormatting.GRAY + "Click again to load \"" + rows.get(i).name + "\" from disk");
+                } else {
+                    lines.add(EnumChatFormatting.GOLD + "Edit \"" + rows.get(i).name + "\"");
+                    lines.add(EnumChatFormatting.GRAY + "Loads checkpoints into editor (Edit ON)");
+                }
+                renderTooltipOnTop(lines, mouseX, mouseY);
+                return;
+            }
             GuiButton del = findButton(BASE_DELETE_ID + i);
             if (del != null && del.visible && isMouseOver(del, mouseX, mouseY)) {
                 List<String> lines = new ArrayList<>();
@@ -470,6 +522,42 @@ public class ChestRoutesMapDetailGUI extends GuiScreen {
                 Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Deleted route \"" + p + "\" for " + mapKey + ".");
             }
             rebuild(false);
+            return;
+        }
+        if (button.id >= BASE_RENAME_ID && button.id < BASE_RENAME_ID + rows.size()) {
+            clearPendingConfirmations();
+            int idx = button.id - BASE_RENAME_ID;
+            mc.displayGuiScreen(new ChestRouteRenameGUI(this, mapKey, rows.get(idx).name));
+            return;
+        }
+        if (button.id >= BASE_EDIT_ID && button.id < BASE_EDIT_ID + rows.size()) {
+            int idx = button.id - BASE_EDIT_ID;
+            String p = rows.get(idx).name;
+            if (ChestRouteManager.shouldConfirmLoadIntoDraft(ChestRouteManager.getDraftSize())) {
+                long now = System.currentTimeMillis();
+                if (pendingEditIndex != idx || now > pendingEditExpiresMs) {
+                    clearPendingConfirmations();
+                    pendingEditIndex = idx;
+                    pendingEditExpiresMs = now + CONFIRM_TIMEOUT_MS;
+                    return;
+                }
+            }
+            clearPendingConfirmations();
+            String err = ChestRouteManager.startEditingSavedPath(mapKey, p);
+            if (err != null) {
+                Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED + err);
+                rebuild(false);
+            } else {
+                if (mc != null && mc.thePlayer != null) {
+                    mc.thePlayer.playSound("note.pling", 0.45F, 1.5F);
+                }
+                Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Editing route \""
+                        + EnumChatFormatting.WHITE + p + EnumChatFormatting.GREEN + "\" on "
+                        + EnumChatFormatting.WHITE + mapKey + EnumChatFormatting.GREEN + " ("
+                        + ChestRouteManager.getDraftSize() + " checkpoints) " + EnumChatFormatting.GRAY
+                        + "- LMB #: delete/drag, RMB: place, LMB Slot 8 or /ce save to save.");
+                mc.displayGuiScreen(null);
+            }
             return;
         }
         if (button.id >= BASE_TOGGLE_ID && button.id < BASE_TOGGLE_ID + rows.size()) {

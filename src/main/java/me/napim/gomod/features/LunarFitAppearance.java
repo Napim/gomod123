@@ -130,9 +130,15 @@ public final class LunarFitAppearance {
         synchronized(LunarFitAppearance.class){load();return owner!=null&&Objects.equals(owner,LunarFitSharing.account())&&members.containsKey(fit);}
     }
     public static UUID currentModelFit() {ModelScope scope=MODEL.get();return scope==null?null:scope.fit;}
+    public static boolean hasActiveModelContext() {return MODEL.get()!=null;}
     /** Native cosmetic models can be submitted now and drawn after this mannequin scope ends. */
     public static Object captureModelContext() {return MODEL.get();}
     public static UUID renderAccount() {return owner;}
+    public static boolean beginCapturedModelContextIfNeeded(Object captured) {
+        if (captured == null && MODEL.get() == null) return false;
+        beginCapturedModelContext(captured);
+        return true;
+    }
     public static void beginCapturedModelContext(Object captured) {
         ModelScope original=captured instanceof ModelScope?(ModelScope)captured:null;
         synchronized(LunarFitAppearance.class) {

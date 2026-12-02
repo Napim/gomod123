@@ -155,7 +155,7 @@ public abstract class RenderGlobalMixin implements GomodOutlineRenderBridge {
         if (DeathmatchGlow.isEnabled()) {
             return true;
         }
-        if (!GlowPlayer.getPlayers().isEmpty() || !GlowPlayer.getPlayers2().isEmpty()) {
+        if (GlowPlayer.hasManualGlowTargets()) {
             return true;
         }
         if (PlayerQueuer.isEnabled()
@@ -165,7 +165,7 @@ public abstract class RenderGlobalMixin implements GomodOutlineRenderBridge {
         // Teammate trails are drawn by GlowTrailRenderer in the world pass and do not need Lunar's
         // entity-outline framebuffer. Extending this gate for the trail-only setting unnecessarily
         // invokes Lunar's outline render hook even in solo games with no teammate to render.
-        if (PlayerTarget.isGlowTeammateEnabled()) {
+        if (PlayerTarget.isGlowTeammateEnabled() && PlayerTarget.getCurrentTeammateName() != null) {
             return true;
         }
         if (gomod$hadRendered) {
@@ -187,19 +187,16 @@ public abstract class RenderGlobalMixin implements GomodOutlineRenderBridge {
         long __rpDefer = RenderProfiler.begin("RenderGlobal.renderEntitySimple.deferGate");
         boolean __rpDeepPlayer = entity instanceof EntityPlayer;
         boolean __rpDeepBypassed = __rpDeepPlayer && RenderProfiler.shouldBypassPlayerHooks();
-        String __rpDeepSection = __rpDeepPlayer
-                ? "DeepPlayer.RenderGlobal.deferProbe." + (__rpDeepBypassed ? "bypassed" : "active") : null;
+        String __rpDeepSection = __rpDeepBypassed ? "DeepPlayer.RenderGlobal.deferProbe.bypassed"
+                : "DeepPlayer.RenderGlobal.deferProbe.active";
         long __rpDeepProbe = __rpDeepPlayer ? RenderProfiler.beginDeep(__rpDeepSection) : 0L;
         try {
             try {
-                boolean bypassPlayer = entity instanceof EntityPlayer
-                        && RenderProfiler.shouldBypassPlayerHooks();
-                boolean localPlayer = entity instanceof EntityPlayer
+                boolean localPlayer = __rpDeepPlayer
                         && this.mc != null && entity == this.mc.thePlayer;
                 // A remote player can never be the local player's ridden mount and self-opacity only targets
                 // the local player. Avoid both feature probes for every remote player on Forge/Patcher.
-                boolean checkPlayerOnlyDeferrals = !bypassPlayer
-                        && (!(entity instanceof EntityPlayer) || localPlayer);
+                boolean checkPlayerOnlyDeferrals = !__rpDeepBypassed && (!__rpDeepPlayer || localPlayer);
                 if (checkPlayerOnlyDeferrals && MountHeadDim.shouldSkipFirstPassMountRender(entity)) {
                     MountHeadDim.scheduleDeferredMount(entity, partialTicks);
                     return false;
@@ -217,18 +214,16 @@ public abstract class RenderGlobalMixin implements GomodOutlineRenderBridge {
                 RenderProfiler.endDeep(__rpDeepSection, __rpDeepProbe);
             }
             long __rpVanilla = RenderProfiler.begin("RenderGlobal.renderEntitySimple.vanilla");
-            boolean __rpPlayerBypassed = entity instanceof EntityPlayer
-                    && RenderProfiler.shouldBypassPlayerHooks();
-            String __rpEntityType = entity instanceof EntityPlayer
-                    ? (__rpPlayerBypassed
+            String __rpEntityType = __rpDeepPlayer
+                    ? (__rpDeepBypassed
                     ? "RenderGlobal.renderEntitySimple.player.hooksBypassed"
                     : "RenderGlobal.renderEntitySimple.player.hooksActive")
                     : "RenderGlobal.renderEntitySimple.nonPlayer";
-            boolean __rpGpuSync = entity instanceof EntityPlayer && RenderProfiler.shouldGpuSynchronize();
+            boolean __rpGpuSync = __rpDeepPlayer && RenderProfiler.shouldGpuSynchronize();
             if (__rpGpuSync) {
                 GL11.glFinish();
             }
-            String __rpGpuSection = __rpPlayerBypassed
+            String __rpGpuSection = __rpDeepBypassed
                     ? "RenderGlobal.renderEntitySimple.playerGpuSynchronized.hooksBypassed"
                     : "RenderGlobal.renderEntitySimple.playerGpuSynchronized.hooksActive";
             long __rpGpuStart = __rpGpuSync ? RenderProfiler.begin(__rpGpuSection) : 0L;
@@ -386,8 +381,7 @@ public abstract class RenderGlobalMixin implements GomodOutlineRenderBridge {
         }
         boolean mightNeedOffscreen = PlayerTarget.isGlowTeammateEnabled()
                 || PlayerTarget.isTeammateTrailEnabled()
-                || !GlowPlayer.getPlayers().isEmpty()
-                || !GlowPlayer.getPlayers2().isEmpty()
+                || GlowPlayer.hasManualGlowTargets()
                 || (PlayerQueuer.isEnabled()
                         && (!PlayerQueuer.getTargets().isEmpty() || !PlayerQueuer.getExcludeTargets().isEmpty()));
         if (!mightNeedOffscreen) {

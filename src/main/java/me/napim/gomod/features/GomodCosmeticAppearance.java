@@ -14,8 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class GomodCosmeticAppearance {
     public static final int LIMIT = 256;
     public static final Values DEFAULT = new Values(0, 1, 1);
-    private static UUID account;
-    private static Map<Long, Values> saved = Collections.emptyMap();
+    private static volatile UUID account;
+    private static volatile Map<Long, Values> saved = Collections.emptyMap();
     private static volatile Preview preview;
     private static volatile long previewRevision;
     private static long lastOpenGeneration;
@@ -287,7 +287,47 @@ public final class GomodCosmeticAppearance {
         Preview draft=preview;
         return draft!=null&&draft.id==id&&(owner==null||owner.equals(draft.owner))?draft.revision:0L;
     }
-    public static synchronized Values get(UUID owner, long id) {
+    public static boolean mayHaveCustomAppearance(UUID owner) {
+        if (owner == null || LunarFitAppearance.hasActiveModelContext()) {
+            return LunarOnlineStatus.isFullAccessPreferenceEnabled();
+        }
+        UUID local = account;
+        if (local == null) {
+            loadAccount();
+            local = account;
+        }
+        if (owner.equals(local)) {
+            return LunarOnlineStatus.isFullAccessPreferenceEnabled()
+                    && (preview != null || !savedValues().isEmpty());
+        }
+        return !peers.isEmpty() && peers.containsKey(owner);
+    }
+
+    public static Values get(UUID owner, long id) {
+        if (owner != null && !LunarFitAppearance.hasActiveModelContext()) {
+            UUID local = account;
+            if (local == null) {
+                loadAccount();
+                local = account;
+            }
+            if (!owner.equals(local)) {
+                Peer peer = peers.get(owner);
+                if (peer == null || peer.values.isEmpty()
+                        || System.currentTimeMillis() - peer.received > GomodSocialPresence.PRESENCE_TTL_MS
+                        || !ConfigManager.isLunarTweaksSeeGomodPlayers()
+                        || GomodPeerLunarFullAccess.shouldHideLunarCosmetics(owner)) {
+                    return DEFAULT;
+                }
+                String server = GomodSocialPresence.resolveLocalServer(Minecraft.getMinecraft());
+                if (server == null || !server.equalsIgnoreCase(peerServer)) return DEFAULT;
+                return peer.values.getOrDefault(id, DEFAULT);
+            }
+        }
+        return getLocalOrModel(owner, id);
+    }
+
+    private static synchronized Values getLocalOrModel(UUID owner, long id) {
+        if (!LunarOnlineStatus.isFullAccessPreferenceEnabled()) return DEFAULT;
         loadAccount();
         // Apply drafts to the exact Fit mannequin being edited, and to the local player
         // only when that Fit is currently active. The Locker detail mannequin can render

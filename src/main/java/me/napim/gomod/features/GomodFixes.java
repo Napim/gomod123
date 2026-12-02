@@ -1,5 +1,6 @@
 package me.napim.gomod.features;
 
+import me.napim.gomod.GomodReleaseBuild;
 import me.napim.gomod.Main;
 import net.minecraft.util.EnumChatFormatting;
 
@@ -95,6 +96,20 @@ public final class GomodFixes {
 
     public static void resetBlitzRektHitboxPreviewPadding() {
         ConfigManager.resetBlitzRektHitboxPreviewPadding();
+    }
+
+    public static boolean isBlitzPregameViewAvailable() {
+        return !GomodReleaseBuild.PUBLIC_RELEASE;
+    }
+
+    public static boolean isBlitzPregameViewEnabled() {
+        return isBlitzPregameViewAvailable() && ConfigManager.isBlitzPregameViewEnabled();
+    }
+
+    public static void setBlitzPregameViewEnabled(boolean enabled) {
+        if (!isBlitzPregameViewAvailable()) return;
+        ConfigManager.setBlitzPregameViewEnabled(enabled);
+        BlitzPregameView.onEnabledChanged(enabled);
     }
 
     private static boolean detectWeaveRuntime() {

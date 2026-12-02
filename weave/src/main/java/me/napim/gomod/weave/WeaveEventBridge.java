@@ -415,9 +415,22 @@ public final class WeaveEventBridge {
     private static void handleChestRouteClick(MouseEvent event) {
         Minecraft mc = Minecraft.getMinecraft();
         int button = event.getButton();
-        if (mc == null || mc.theWorld == null || mc.thePlayer == null || !ChestRouteManager.isEditMode()
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null
                 || (mc.currentScreen != null && mc.currentScreen.doesGuiPauseGame())
                 || (button != 0 && button != 1) || !event.getButtonState()) {
+            return;
+        }
+        if (mc.currentScreen == null) {
+            if (button == 0 && ChestRouteReplayHotbar.tryHandleLeftClick(mc)) {
+                event.setCancelled(true);
+                return;
+            }
+            if (button == 1 && ChestRouteReplayHotbar.tryHandleRightClick(mc)) {
+                event.setCancelled(true);
+                return;
+            }
+        }
+        if (!ChestRouteManager.isEditMode()) {
             return;
         }
         if (button == 0) {

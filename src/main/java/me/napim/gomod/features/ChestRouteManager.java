@@ -4,6 +4,7 @@ import me.napim.gomod.Main;
 import me.napim.gomod.util.ClientGuiHelper;
 import me.napim.gomod.util.ClientInputHelper;
 import me.napim.gomod.util.ChestRoutePathSmoother;
+import me.napim.gomod.util.GameContext;
 import me.napim.gomod.util.GlowTrailRenderer;
 import me.napim.gomod.util.MinecraftPrivateAccess;
 import me.napim.gomod.util.RouteGroundSnap;
@@ -31,6 +32,8 @@ public final class ChestRouteManager {
     private static final List<Vec3> draft = new ArrayList<>();
     private static final int DRAFT_UNDO_LIMIT = 64;
     private static final List<List<Vec3>> draftUndo = new ArrayList<>();
+    private static String editingSourceMapKey = null;
+    private static String editingSourcePathName = null;
 
     /**
      * Frozen feet position for draft glow smoothing (set when /ce on). Avoids a trail stalking the player
@@ -473,7 +476,9 @@ public final class ChestRouteManager {
 
         EntityPlayerSP player = mc.thePlayer;
         boolean lmbNow = isLeftMousePhysicallyDown(mc);
-        if (lmbNow && !ceFallbackPrevLmbTick && (mc.currentScreen == null || !mc.currentScreen.doesGuiPauseGame())) {
+        if (lmbNow && !ceFallbackPrevLmbTick
+                && (mc.currentScreen == null || !mc.currentScreen.doesGuiPauseGame())
+                && !ChestRouteReplayHotbar.isHoldingRoutesSlot(mc)) {
             try {
                 tryLeftClickCheckpointInteraction(mc);
             } catch (Throwable ignored) {
@@ -607,14 +612,21 @@ public final class ChestRouteManager {
             return;
         }
         editFeetKeyWasDown = true;
-        if (!editMode || mc.thePlayer == null) {
-            return;
+        String msg = addDraftCheckpointAtFeet(mc);
+        if (msg != null) {
+            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + msg);
+        }
+    }
+
+    /** Adds a draft checkpoint at the player's current feet position (used by keybind and Replay Editor GUI). */
+    public static String addDraftCheckpointAtFeet(Minecraft mc) {
+        if (!editMode || mc == null || mc.thePlayer == null) {
+            return null;
         }
         pushDraftUndoSnapshot();
         draft.add(new Vec3(mc.thePlayer.posX, mc.thePlayer.posY, mc.thePlayer.posZ));
         refreshEditModeVisuals();
-        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Checkpoint #" + draft.size()
-                + EnumChatFormatting.GRAY + " at your feet.");
+        return "Checkpoint #" + draft.size() + " at your feet.";
     }
 
     private static void handleUndoKey(Minecraft mc) {
@@ -913,15 +925,21 @@ public final class ChestRouteManager {
                         mop.hitVec.xCoord,
                         mop.hitVec.yCoord + editDragVerticalOffset,
                         mop.hitVec.zCoord);
+                boolean moved = editDragPreviewPos == null
+                        || next.squareDistanceTo(editDragPreviewPos) > 1e-6;
                 editDragPreviewPos = next;
                 editDragPreviewLastValid = next;
                 // Avoid full trail rebuild every frame unless the hit moves (stops green pulse flicker).
-                refreshEditModeVisuals();
+                if (moved) {
+                    refreshEditModeVisuals();
+                }
                 return;
             }
         }
-        editDragPreviewPos = null;
-        refreshEditModeVisuals();
+        if (editDragPreviewPos != null) {
+            editDragPreviewPos = null;
+            refreshEditModeVisuals();
+        }
     }
 
     private static MovingObjectPosition rayTraceEditAlongLook(EntityPlayerSP player, World world, double reach, float partialTicks) {
@@ -1067,10 +1085,80 @@ public final class ChestRouteManager {
         return draft.size();
     }
 
+    public static String getEditingSourceMapKey() {
+        return editingSourceMapKey;
+    }
+
+    public static String getEditingSourcePathName() {
+        return editingSourcePathName;
+    }
+
+    /** Pure helper for Save dialog field initialization precedence. */
+    public static String resolveEditorFieldDefault(String existingFieldText, String editingSourceValue, String fallbackValue) {
+        if (existingFieldText != null) {
+            return existingFieldText;
+        }
+        if (editingSourceValue != null && !editingSourceValue.isEmpty()) {
+            return editingSourceValue;
+        }
+        return fallbackValue != null ? fallbackValue : "";
+    }
+
+    /** Pure helper deciding whether loading a saved route into the draft needs overwrite confirmation. */
+    public static boolean shouldConfirmLoadIntoDraft(int currentDraftSize) {
+        return currentDraftSize > 0;
+    }
+
+    /**
+     * Loads an existing saved route into the live editor draft and enables Edit Mode.
+     *
+     * @return null on success, or a human-readable error message
+     */
+    public static String startEditingSavedPath(String explicitMapKeyOrNull, String pathName) {
+        if (pathName == null || pathName.trim().isEmpty()) {
+            return "Usage: /ce edit <path> [map_key]";
+        }
+        String p = HypixelScoreboardMapResolver.slugify(pathName);
+        if (p.isEmpty() || "unknown".equals(p)) {
+            return "Invalid route name.";
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        String key;
+        if (explicitMapKeyOrNull != null && !explicitMapKeyOrNull.trim().isEmpty()) {
+            key = HypixelScoreboardMapResolver.slugify(explicitMapKeyOrNull);
+        } else {
+            key = resolveCurrentMapKeyOrSavedMatch(mc);
+        }
+        if (key == null || key.isEmpty() || "unknown".equals(key)) {
+            return "Could not detect map. Use: /ce edit <path> <map_key>";
+        }
+        List<Vec3> saved = ChestRouteStorage.getPath(key, p);
+        if (saved == null) {
+            ChestRouteStorage.load();
+            saved = ChestRouteStorage.getPath(key, p);
+        }
+        if (saved == null || saved.isEmpty()) {
+            return "No saved route \"" + p + "\" for map \"" + key + "\".";
+        }
+        resetCheckpointEditMouseState();
+        draftUndo.clear();
+        draft.clear();
+        DRAFT_LABEL_ANIMS.clear();
+        for (Vec3 v : saved) {
+            draft.add(new Vec3(v.xCoord, v.yCoord, v.zCoord));
+        }
+        editingSourceMapKey = key;
+        editingSourcePathName = p;
+        setEditMode(true);
+        return null;
+    }
+
     public static void clearDraft() {
         pushDraftUndoSnapshot();
         draft.clear();
         DRAFT_LABEL_ANIMS.clear();
+        editingSourceMapKey = null;
+        editingSourcePathName = null;
         resetCheckpointEditMouseState();
         if (editMode) {
             refreshEditModeVisuals();
@@ -1230,20 +1318,31 @@ public final class ChestRouteManager {
         List<CheckpointLabel> out = new ArrayList<>();
         boolean multi = activeOverlays.size() > 1;
         if (ConfigManager.isChestRoutesRenderEnabled() && !activeOverlays.isEmpty()) {
-            Vec3 first = activeOverlays.get(0).start;
-            boolean sameStart = true;
+            Vec3 first = null;
             for (ActiveOverlay o : activeOverlays) {
-                if (o.start.squareDistanceTo(first) > 0.15) {
-                    sameStart = false;
+                if (o.start != null) {
+                    first = o.start;
                     break;
                 }
             }
-            if (sameStart) {
-                out.add(new CheckpointLabel(first.xCoord, first.yCoord, first.zCoord, "S", 0xFF55FF55));
-            } else {
+            if (first != null) {
+                boolean sameStart = true;
                 for (ActiveOverlay o : activeOverlays) {
-                    int tint = 0xFF000000 | (o.colorRgb & 0xFFFFFF);
-                    out.add(new CheckpointLabel(o.start.xCoord, o.start.yCoord, o.start.zCoord, "S:" + o.pathName, tint));
+                    if (o.start == null || o.start.squareDistanceTo(first) > 0.15) {
+                        sameStart = false;
+                        break;
+                    }
+                }
+                if (sameStart) {
+                    out.add(new CheckpointLabel(first.xCoord, first.yCoord, first.zCoord, "S", 0xFF55FF55));
+                } else {
+                    for (ActiveOverlay o : activeOverlays) {
+                        if (o.start != null) {
+                            int tint = 0xFF000000 | (o.colorRgb & 0xFFFFFF);
+                            out.add(new CheckpointLabel(o.start.xCoord, o.start.yCoord, o.start.zCoord,
+                                    "S:" + o.pathName, tint));
+                        }
+                    }
                 }
             }
             // In edit mode, only draft numbers are shown — overlay indices would stay after draft deletes ("ghost").
@@ -1415,22 +1514,44 @@ public final class ChestRouteManager {
             return "Invalid route name — use letters/numbers (e.g. speed1, north_route).";
         }
         String key = explicitMapKeyOrNull;
-        if (key == null || key.isEmpty()) {
+        if (key == null || key.trim().isEmpty()) {
             Minecraft mc = Minecraft.getMinecraft();
             key = HypixelScoreboardMapResolver.tryResolveCurrentMapKey(mc);
+            if (key == null || key.isEmpty() || "unknown".equals(key)) {
+                key = editingSourceMapKey;
+            }
+            if (key == null || key.isEmpty() || "unknown".equals(key)) {
+                key = resolveCurrentMapKeyOrSavedMatch(mc);
+            }
         } else {
             key = HypixelScoreboardMapResolver.slugify(explicitMapKeyOrNull);
         }
         if (key == null || key.isEmpty() || "unknown".equals(key)) {
             return "Could not read map from scoreboard. Use: /ce save <name> <map_key>";
         }
+        boolean wasEditingExisting = editingSourcePathName != null;
         List<Vec3> copy = new ArrayList<>(draft.size());
         for (Vec3 v : draft) {
             copy.add(new Vec3(v.xCoord, v.yCoord, v.zCoord));
         }
         ChestRouteStorage.putPath(key, p, copy);
+        int savedColorRgb = ChestRoutePalette.rgbForIndex(colorIndexForPath(key, p));
+        boolean updatedOverlay = false;
+        for (int i = 0; i < activeOverlays.size(); i++) {
+            ActiveOverlay o = activeOverlays.get(i);
+            if (o.pathName.equals(p)) {
+                activeOverlays.set(i, new ActiveOverlay(p, savedColorRgb, o.start, new ArrayList<>(copy)));
+                updatedOverlay = true;
+            }
+        }
+        if (!updatedOverlay && wasEditingExisting) {
+            activeOverlays.add(new ActiveOverlay(p, savedColorRgb, cagesSpawnFeet, new ArrayList<>(copy)));
+        }
         draft.clear();
+        draftUndo.clear();
         DRAFT_LABEL_ANIMS.clear();
+        editingSourceMapKey = null;
+        editingSourcePathName = null;
         setEditMode(false);
         return null;
     }
@@ -1450,79 +1571,43 @@ public final class ChestRouteManager {
         return idx;
     }
 
-    /**
-     * Inserts corners so each leg goes fully horizontal (constant Y) then vertical at the target column,
-     * instead of diagonally ramping Y across the whole span (fixes “floating up slowly” between checkpoints).
-     */
-    private static List<Vec3> expandHorizontalThenVertical(List<Vec3> keyframes) {
-        if (keyframes == null || keyframes.size() < 2) {
-            return keyframes;
-        }
-        final double epsXZ = 0.04;
-        final double epsY = 0.06;
-        List<Vec3> out = new ArrayList<>(keyframes.size() * 2);
-        out.add(new Vec3(
-                keyframes.get(0).xCoord, keyframes.get(0).yCoord, keyframes.get(0).zCoord));
-        for (int i = 0; i < keyframes.size() - 1; i++) {
-            Vec3 a = keyframes.get(i);
-            Vec3 b = keyframes.get(i + 1);
-            double dx = b.xCoord - a.xCoord;
-            double dz = b.zCoord - a.zCoord;
-            double horiz = Math.sqrt(dx * dx + dz * dz);
-            double dy = b.yCoord - a.yCoord;
-            Vec3 corner = new Vec3(b.xCoord, a.yCoord, b.zCoord);
-            if (horiz > epsXZ && Math.abs(dy) > epsY) {
-                if (corner.squareDistanceTo(a) > epsXZ * epsXZ) {
-                    out.add(corner);
-                }
-                Vec3 last = out.get(out.size() - 1);
-                if (b.squareDistanceTo(last) > epsXZ * epsXZ) {
-                    out.add(new Vec3(b.xCoord, b.yCoord, b.zCoord));
-                }
-            } else {
-                if (b.squareDistanceTo(a) > epsXZ * epsXZ) {
-                    out.add(new Vec3(b.xCoord, b.yCoord, b.zCoord));
-                }
-            }
-        }
-        return out;
-    }
-
     private static List<Vec3> buildSmoothedPolyline(World world, Vec3 startFeet, List<Vec3> storedCheckpoints) {
         List<Vec3> keyframes = new ArrayList<>(storedCheckpoints.size() + 1);
         keyframes.add(new Vec3(startFeet.xCoord, startFeet.yCoord, startFeet.zCoord));
         for (Vec3 v : storedCheckpoints) {
             keyframes.add(new Vec3(v.xCoord, v.yCoord, v.zCoord));
         }
-        keyframes = expandHorizontalThenVertical(keyframes);
-        List<Vec3> smoothed = ChestRoutePathSmoother.smooth(world, keyframes);
-        if (smoothed.size() < 2) {
-            smoothed = keyframes;
-        }
-        List<Vec3> onGround = densifyAlongWalkableSurface(world, smoothed, 0.18);
-        onGround = enforceHorizontalVerticalCorners(world, onGround);
-        onGround = smoothRouteHeights(world, onGround);
-        return onGround.size() >= 2 ? onGround : smoothed;
+        return buildSmoothedPolylineFromKeyframes(world, keyframes);
     }
 
     /** Same as {@link #buildSmoothedPolyline} but without a spawn/start feet prefix — for /ce draft preview only. */
     private static List<Vec3> buildSmoothedPolylineCheckpointsOnly(World world, List<Vec3> storedCheckpoints) {
-        if (world == null || storedCheckpoints == null || storedCheckpoints.size() < 2) {
+        if (storedCheckpoints == null || storedCheckpoints.size() < 2) {
             return storedCheckpoints == null ? new ArrayList<Vec3>() : new ArrayList<Vec3>(storedCheckpoints);
         }
         List<Vec3> keyframes = new ArrayList<Vec3>(storedCheckpoints.size());
         for (Vec3 v : storedCheckpoints) {
             keyframes.add(new Vec3(v.xCoord, v.yCoord, v.zCoord));
         }
-        keyframes = expandHorizontalThenVertical(keyframes);
-        List<Vec3> smoothed = ChestRoutePathSmoother.smooth(world, keyframes);
-        if (smoothed.size() < 2) {
-            smoothed = keyframes;
+        return buildSmoothedPolylineFromKeyframes(world, keyframes);
+    }
+
+    private static List<Vec3> buildSmoothedPolylineFromKeyframes(World world, List<Vec3> keyframes) {
+        if (keyframes == null || keyframes.size() < 2) {
+            return keyframes == null ? new ArrayList<Vec3>() : new ArrayList<Vec3>(keyframes);
         }
-        List<Vec3> onGround = densifyAlongWalkableSurface(world, smoothed, 0.18);
+        // Round horizontal (XZ) turns first so checkpoints curve smoothly like rounded corners.
+        List<Vec3> roundedXZ = ChestRoutePathSmoother.roundHorizontalCorners(world, keyframes);
+        if (world == null) {
+            List<Vec3> rounded = ChestRoutePathSmoother.round3dCorners(null, roundedXZ);
+            return rounded.size() >= 2 ? rounded : roundedXZ;
+        }
+        List<Vec3> onGround = densifyAlongWalkableSurface(world, roundedXZ, 0.18);
         onGround = enforceHorizontalVerticalCorners(world, onGround);
-        onGround = smoothRouteHeights(world, onGround);
-        return onGround.size() >= 2 ? onGround : smoothed;
+        // Collapse redundant collinear samples along flat runs before rounding vertical/3D bends.
+        onGround = ChestRoutePathSmoother.simplifyCollinear(onGround, 0.008);
+        onGround = ChestRoutePathSmoother.round3dCorners(world, onGround);
+        return onGround.size() >= 2 ? onGround : roundedXZ;
     }
 
     private static boolean isCheckpointAirborne(World world, Vec3 p) {
@@ -1552,8 +1637,12 @@ public final class ChestRouteManager {
             double dz = b.zCoord - a.zCoord;
             double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
             int n = Math.max(1, (int) Math.ceil(len / step));
+            double prevSnappedY = a.yCoord;
             for (int s = 0; s <= n; s++) {
                 if (i > 0 && s == 0) {
+                    if (!out.isEmpty()) {
+                        prevSnappedY = out.get(out.size() - 1).yCoord;
+                    }
                     continue;
                 }
                 double t = s / (double) n;
@@ -1562,9 +1651,15 @@ public final class ChestRouteManager {
                 double z = a.zCoord + dz * t;
                 if (ignoreSnapForSegment) {
                     out.add(new Vec3(x, y, z));
+                    prevSnappedY = y;
                 } else {
-                    double ny = RouteGroundSnap.snapRouteTopY(world, x, z, y);
+                    double ny = RouteGroundSnap.snapRouteTopY(world, x, z, prevSnappedY);
+                    if (Math.abs(ny - prevSnappedY) > 1.15) {
+                        double fallbackHint = dy > 0.0 ? Math.max(prevSnappedY, y) : y;
+                        ny = RouteGroundSnap.snapRouteTopY(world, x, z, fallbackHint);
+                    }
                     out.add(new Vec3(x, ny, z));
+                    prevSnappedY = ny;
                 }
             }
         }
@@ -1572,33 +1667,103 @@ public final class ChestRouteManager {
     }
 
     /**
-     * After ground snap, diagonal legs can cut through block corners. Insert horizontal-then-vertical
-     * corners at (target XZ, previous Y) so the line runs along tops before stepping.
+     * After ground snap, diagonal legs can cut through block corners. Insert an air-side corner
+     * (at previous XZ when climbing, target XZ when stepping down) so subsequent 3D filleting
+     * wraps smoothly around steps and ledges (including half-slabs) without clipping through solid blocks.
      */
     private static List<Vec3> enforceHorizontalVerticalCorners(World world, List<Vec3> path) {
         if (world == null || path == null || path.size() < 2) {
             return path;
         }
-        final double epsH = 0.1;
+        final double epsH = 0.08;
         final double epsV = 0.22;
+        final double[] nudges = {0.06, 0.12, 0.18};
         List<Vec3> out = new ArrayList<>();
         out.add(path.get(0));
         for (int i = 1; i < path.size(); i++) {
             Vec3 prev = out.get(out.size() - 1);
             Vec3 cur = path.get(i);
-            boolean ignoreSnap = isCheckpointAirborne(world, prev) || isCheckpointAirborne(world, cur);
             double dx = cur.xCoord - prev.xCoord;
             double dz = cur.zCoord - prev.zCoord;
             double dh = Math.sqrt(dx * dx + dz * dz);
-            double dv = Math.abs(cur.yCoord - prev.yCoord);
-            if (dh > epsH && dv > epsV) {
-                Vec3 corner = new Vec3(cur.xCoord, prev.yCoord, cur.zCoord);
-                if (!ignoreSnap) {
-                    double cy = RouteGroundSnap.snapRouteTopY(world, corner.xCoord, corner.zCoord, prev.yCoord);
-                    corner = new Vec3(corner.xCoord, cy, corner.zCoord);
-                }
-                if (corner.squareDistanceTo(prev) > 1e-5) {
-                    out.add(corner);
+            double dy = cur.yCoord - prev.yCoord;
+            double dv = Math.abs(dy);
+            if (dh > epsH && dv > epsV && !(isCheckpointAirborne(world, prev) && isCheckpointAirborne(world, cur))) {
+                double ux = dx / dh;
+                double uz = dz / dh;
+                if (dy < 0.0) {
+                    // Stepping down: ensure the vertical drop clears any upper half-slab / ledge lip.
+                    double colX = cur.xCoord;
+                    double colZ = cur.zCoord;
+                    double upperCheckY = prev.yCoord - 0.25;
+                    boolean nudged = false;
+                    if (RouteGroundSnap.isPointNearSolidBlock(world, colX, upperCheckY, colZ, 0.11)) {
+                        for (double off : nudges) {
+                            double nx = cur.xCoord + ux * off;
+                            double nz = cur.zCoord + uz * off;
+                            if (!RouteGroundSnap.isPointNearSolidBlock(world, nx, upperCheckY, nz, 0.11)
+                                    && !RouteGroundSnap.isPointNearSolidBlock(world, nx, cur.yCoord, nz, 0.08)) {
+                                colX = nx;
+                                colZ = nz;
+                                nudged = true;
+                                break;
+                            }
+                        }
+                    }
+                    Vec3 topCorner = new Vec3(colX, prev.yCoord, colZ);
+                    if (topCorner.squareDistanceTo(prev) > 1e-5 && topCorner.squareDistanceTo(cur) > 1e-5) {
+                        out.add(topCorner);
+                    }
+                    if (nudged) {
+                        Vec3 bottomCorner = new Vec3(colX, cur.yCoord, colZ);
+                        if (bottomCorner.squareDistanceTo(out.get(out.size() - 1)) > 1e-5
+                                && bottomCorner.squareDistanceTo(cur) > 1e-5) {
+                            out.add(bottomCorner);
+                        }
+                    }
+                } else {
+                    // Stepping up: ensure the vertical rise clears the upper slab / block face.
+                    double colX = prev.xCoord;
+                    double colZ = prev.zCoord;
+                    double upperCheckY = cur.yCoord - 0.25;
+                    boolean nudged = false;
+                    if (RouteGroundSnap.isPointNearSolidBlock(world, colX, upperCheckY, colZ, 0.11)) {
+                        double maxBack = 0.0;
+                        if (out.size() >= 2) {
+                            Vec3 beforePrev = out.get(out.size() - 2);
+                            double bdx = prev.xCoord - beforePrev.xCoord;
+                            double bdz = prev.zCoord - beforePrev.zCoord;
+                            double bLen = Math.sqrt(bdx * bdx + bdz * bdz);
+                            if (bLen > 0.02 && ((bdx * ux + bdz * uz) / bLen) > 0.5) {
+                                maxBack = Math.max(0.0, bLen - 0.02);
+                            }
+                        }
+                        for (double off : nudges) {
+                            if (off > maxBack) {
+                                break;
+                            }
+                            double nx = prev.xCoord - ux * off;
+                            double nz = prev.zCoord - uz * off;
+                            if (!RouteGroundSnap.isPointNearSolidBlock(world, nx, prev.yCoord, nz, 0.08)
+                                    && !RouteGroundSnap.isPointNearSolidBlock(world, nx, upperCheckY, nz, 0.11)) {
+                                colX = nx;
+                                colZ = nz;
+                                nudged = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (nudged) {
+                        Vec3 bottomCorner = new Vec3(colX, prev.yCoord, colZ);
+                        if (bottomCorner.squareDistanceTo(out.get(out.size() - 1)) > 1e-5) {
+                            out.add(bottomCorner);
+                        }
+                    }
+                    Vec3 topCorner = new Vec3(colX, cur.yCoord, colZ);
+                    if (topCorner.squareDistanceTo(out.get(out.size() - 1)) > 1e-5
+                            && topCorner.squareDistanceTo(cur) > 1e-5) {
+                        out.add(topCorner);
+                    }
                 }
             }
             if (cur.squareDistanceTo(out.get(out.size() - 1)) > 1e-5) {
@@ -1606,39 +1771,6 @@ public final class ChestRouteManager {
             }
         }
         return out;
-    }
-
-    /** Light vertical smoothing + resnap so the line is less jagged without leaving the floor. */
-    private static List<Vec3> smoothRouteHeights(World world, List<Vec3> path) {
-        if (world == null || path == null || path.size() < 3) {
-            return path;
-        }
-        final double sharpY = 0.38;
-        List<Vec3> pass = new ArrayList<>(path.size());
-        pass.add(path.get(0));
-        for (int i = 1; i < path.size() - 1; i++) {
-            Vec3 a = path.get(i - 1);
-            Vec3 b = path.get(i);
-            Vec3 c = path.get(i + 1);
-            // Avoid averaging across significant steps — especially stair-step descents — or the path
-            // collapses into one diagonal/vertical drop at the last block instead of following tops.
-            double dIn = Math.abs(b.yCoord - a.yCoord);
-            double dOut = Math.abs(c.yCoord - b.yCoord);
-            if (dIn > sharpY || dOut > sharpY) {
-                pass.add(new Vec3(b.xCoord, b.yCoord, b.zCoord));
-                continue;
-            }
-            double ny = (a.yCoord + b.yCoord + c.yCoord) / 3.0;
-            boolean ignoreSnap = isCheckpointAirborne(world, a) || isCheckpointAirborne(world, b) || isCheckpointAirborne(world, c);
-            if (ignoreSnap) {
-                pass.add(new Vec3(b.xCoord, ny, b.zCoord));
-            } else {
-                double sy = RouteGroundSnap.snapRouteTopY(world, b.xCoord, b.zCoord, ny);
-                pass.add(new Vec3(b.xCoord, sy, b.zCoord));
-            }
-        }
-        pass.add(path.get(path.size() - 1));
-        return pass;
     }
 
     /** Chat listing of all saved maps/paths (for /cro list). */
@@ -1674,22 +1806,74 @@ public final class ChestRouteManager {
         List<GlowTrailRenderer.RouteSpec> specs = new ArrayList<>();
         for (ActiveOverlay o : activeOverlays) {
             World w = Minecraft.getMinecraft() != null ? Minecraft.getMinecraft().theWorld : null;
-            List<Vec3> poly = buildSmoothedPolyline(w, o.start, o.checkpoints);
+            List<Vec3> poly = o.start == null
+                    ? buildSmoothedPolylineCheckpointsOnly(w, o.checkpoints)
+                    : buildSmoothedPolyline(w, o.start, o.checkpoints);
             specs.add(new GlowTrailRenderer.RouteSpec(o.pathName, o.colorRgb, poly));
         }
         GlowTrailRenderer.setStaticChestRoutes(specs);
     }
 
+    public static boolean hasLoadedOverlays() {
+        return !activeOverlays.isEmpty();
+    }
+
     /**
-     * Load one path. Start from cages capture, or explicit XYZ.
+     * Resolves the current map key for replay / manual route controls by checking explicit
+     * sidebar labels first, then matching sidebar lines against saved map keys.
+     */
+    public static String resolveCurrentMapKeyOrSavedMatch(Minecraft mc) {
+        if (mc == null) {
+            return null;
+        }
+        String k = HypixelScoreboardMapResolver.tryResolveCurrentMapKey(mc);
+        if (k != null && !"unknown".equals(k)) {
+            return k;
+        }
+        List<String> lines = HypixelScoreboardMapResolver.collectSidebarTextLines(mc);
+        for (String line : lines) {
+            String slug = HypixelScoreboardMapResolver.extractMapSlugFromLine(line);
+            if (slug != null && !"unknown".equals(slug)) {
+                return slug;
+            }
+        }
+        List<String> keys = ChestRouteStorage.listMapKeys();
+        String best = null;
+        int bestLen = 0;
+        for (String stored : keys) {
+            if (stored == null || stored.isEmpty() || "unknown".equals(stored) || !ChestRouteStorage.hasRoute(stored)) {
+                continue;
+            }
+            String spaced = stored.replace('_', ' ');
+            for (String line : lines) {
+                String low = HypixelScoreboardMapResolver.stripFormatting(line).toLowerCase(Locale.ROOT);
+                if (low.contains(stored) || (!spaced.equals(stored) && low.contains(spaced))) {
+                    if (stored.length() > bestLen) {
+                        bestLen = stored.length();
+                        best = stored;
+                    }
+                }
+            }
+        }
+        if (best != null) {
+            return best;
+        }
+        if (lastRememberedLobbyMapSlug != null && !"unknown".equals(lastRememberedLobbyMapSlug)
+                && ChestRouteStorage.hasRoute(lastRememberedLobbyMapSlug)) {
+            return lastRememberedLobbyMapSlug;
+        }
+        return null;
+    }
+
+    /**
+     * Load one path. Start from cages capture, explicit XYZ, or checkpoints-only in replays.
      */
     public static String loadRouteWithStart(Vec3 startOrNull, double startX, double startY, double startZ,
                                             boolean useExplicitStart, String explicitMapKeyOrNull, String pathName) {
         Minecraft mc = Minecraft.getMinecraft();
-        WorldClient world = mc != null ? mc.theWorld : null;
         String key = explicitMapKeyOrNull;
         if (key == null || key.isEmpty()) {
-            key = HypixelScoreboardMapResolver.tryResolveCurrentMapKey(mc);
+            key = resolveCurrentMapKeyOrSavedMatch(mc);
         } else {
             key = HypixelScoreboardMapResolver.slugify(explicitMapKeyOrNull);
         }
@@ -1715,6 +1899,9 @@ public final class ChestRouteManager {
             start = new Vec3(startX, startY, startZ);
         } else if (startOrNull != null) {
             start = new Vec3(startOrNull.xCoord, startOrNull.yCoord, startOrNull.zCoord);
+        } else if (GameContext.isHypixelReplayWatching(mc)) {
+            // Replays load saved checkpoints cleanly without tethering a line from the flying camera.
+            start = null;
         } else if (mc != null && mc.thePlayer != null) {
             // No cages-open capture yet: start the route from where you’re standing (manual / late load)
             EntityPlayerSP player = mc.thePlayer;
@@ -1746,7 +1933,7 @@ public final class ChestRouteManager {
     }
 
     public static String loadAllPathsForMapInternal(String mapKey, Vec3 startFeet, boolean fromCagesAutoload) {
-        if (mapKey == null || startFeet == null) {
+        if (mapKey == null) {
             return "Bad args";
         }
         List<String> paths = ChestRouteStorage.listPathNames(mapKey);
@@ -1765,7 +1952,8 @@ public final class ChestRouteManager {
                 cps.add(new Vec3(v.xCoord, v.yCoord, v.zCoord));
             }
             int colorRgb = ChestRoutePalette.rgbForIndex(paths.indexOf(p));
-            pushOverlay(p, colorRgb, new Vec3(startFeet.xCoord, startFeet.yCoord, startFeet.zCoord), cps);
+            Vec3 startCopy = startFeet == null ? null : new Vec3(startFeet.xCoord, startFeet.yCoord, startFeet.zCoord);
+            pushOverlay(p, colorRgb, startCopy, cps);
         }
         rebuildGlowFromOverlays();
         return null;
@@ -1775,7 +1963,7 @@ public final class ChestRouteManager {
         Minecraft mc = Minecraft.getMinecraft();
         String key = mapKeyOrNull;
         if (key == null || key.isEmpty()) {
-            key = HypixelScoreboardMapResolver.tryResolveCurrentMapKey(mc);
+            key = resolveCurrentMapKeyOrSavedMatch(mc);
         } else {
             key = HypixelScoreboardMapResolver.slugify(mapKeyOrNull);
         }
@@ -1783,11 +1971,11 @@ public final class ChestRouteManager {
             return "Could not detect map.";
         }
         Vec3 start = startFeetOrNull != null ? startFeetOrNull : cagesSpawnFeet;
-        if (start == null && mc != null && mc.thePlayer != null) {
+        if (start == null && !GameContext.isHypixelReplayWatching(mc) && mc != null && mc.thePlayer != null) {
             EntityPlayerSP player = mc.thePlayer;
             start = new Vec3(player.posX, player.posY, player.posZ);
         }
-        if (start == null) {
+        if (start == null && !GameContext.isHypixelReplayWatching(mc)) {
             return "Could not get start position (not in world?).";
         }
         return loadAllPathsForMapInternal(key, start, false);
@@ -1897,6 +2085,64 @@ public final class ChestRouteManager {
         }
         ChestRouteStorage.deletePath(key, p);
         unloadPath(p);
+        if (key.equals(editingSourceMapKey) && p.equals(editingSourcePathName)) {
+            editingSourceMapKey = null;
+            editingSourcePathName = null;
+        }
+        return null;
+    }
+
+    /**
+     * Renames a saved route on disk while keeping its palette color slot and updating any active overlay.
+     *
+     * @return null on success, or a human-readable error message
+     */
+    public static String renameSavedPath(String explicitMapKeyOrNull, String oldPathName, String newPathName) {
+        if (oldPathName == null || oldPathName.trim().isEmpty()
+                || newPathName == null || newPathName.trim().isEmpty()) {
+            return "Give a valid route name.";
+        }
+        String oldSlug = HypixelScoreboardMapResolver.slugify(oldPathName);
+        String newSlug = HypixelScoreboardMapResolver.slugify(newPathName);
+        if (newSlug.isEmpty() || "unknown".equals(newSlug)) {
+            return "Invalid route name — use letters or numbers.";
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        String key = explicitMapKeyOrNull;
+        if (key == null || key.isEmpty()) {
+            key = resolveCurrentMapKeyOrSavedMatch(mc);
+        } else {
+            key = HypixelScoreboardMapResolver.slugify(explicitMapKeyOrNull);
+        }
+        if (key == null || "unknown".equals(key)) {
+            return "Could not detect map.";
+        }
+        if (!ChestRouteStorage.hasPath(key, oldSlug)) {
+            return "No saved path \"" + oldSlug + "\" for map \"" + key + "\".";
+        }
+        if (oldSlug.equals(newSlug)) {
+            return null;
+        }
+        if (ChestRouteStorage.hasPath(key, newSlug)) {
+            return "A route named \"" + newSlug + "\" already exists on this map.";
+        }
+        if (!ChestRouteStorage.renamePath(key, oldSlug, newSlug)) {
+            return "Could not rename route.";
+        }
+        boolean updatedOverlay = false;
+        for (int i = 0; i < activeOverlays.size(); i++) {
+            ActiveOverlay o = activeOverlays.get(i);
+            if (o.pathName.equals(oldSlug)) {
+                activeOverlays.set(i, new ActiveOverlay(newSlug, o.colorRgb, o.start, o.checkpoints));
+                updatedOverlay = true;
+            }
+        }
+        if (updatedOverlay) {
+            rebuildGlowFromOverlays();
+        }
+        if (key.equals(editingSourceMapKey) && oldSlug.equals(editingSourcePathName)) {
+            editingSourcePathName = newSlug;
+        }
         return null;
     }
 }

@@ -99,7 +99,7 @@ public final class DeferredFlushEntityDrawMatrixGuard {
 
     private static void readMatrix(int mode, int pname, float[] out) {
         GL11.glMatrixMode(mode);
-        MATRIX_BUFFER.clear();
+        ((java.nio.Buffer) MATRIX_BUFFER).clear();
         GL11.glGetFloat(pname, MATRIX_BUFFER);
         for (int i = 0; i < 16; i++) {
             out[i] = MATRIX_BUFFER.get(i);
@@ -108,11 +108,11 @@ public final class DeferredFlushEntityDrawMatrixGuard {
 
     private static void loadMatrix(int mode, float[] values) {
         GL11.glMatrixMode(mode);
-        MATRIX_BUFFER.clear();
+        ((java.nio.Buffer) MATRIX_BUFFER).clear();
         for (int i = 0; i < 16; i++) {
             MATRIX_BUFFER.put(values[i]);
         }
-        MATRIX_BUFFER.flip();
+        ((java.nio.Buffer) MATRIX_BUFFER).flip();
         GL11.glLoadMatrix(MATRIX_BUFFER);
     }
 }

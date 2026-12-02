@@ -6,16 +6,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 
 /**
- * Standalone, zero-dependency swapper invoked via {@code javaw -cp <stagedJar>} from a JVM
- * shutdown hook after Minecraft begins exiting. Waits for Windows to release the file lock on
- * the old mod JAR, removes it, and atomically places the verified new JAR in its folder so
- * duplicate mod JARs are never left behind.
+ * Standalone shutdown helper. Verifies a destination-local copy before replacing the running
+ * mod and preserves the previous JAR if publishing a new versioned filename fails.
  */
 public final class GomodUpdateSwapper {
 
@@ -34,7 +35,7 @@ public final class GomodUpdateSwapper {
         String expectedSha256 = args.length >= 4 && args[3] != null ? args[3].trim() : "";
 
         boolean ok = performSwap(oldJar, targetNewJar, stagedNewJar, expectedSha256,
-                DEFAULT_TIMEOUT_MS, DEFAULT_POLL_MS);
+                DEFAULT_TIMEOUT_MS, DEFAULT_POLL_MS, args.length >= 5 ? args[4] : "");
         writeStatus(stagedNewJar.getParentFile(),
                 (ok ? "OK" : "FAILED") + " old=" + oldJar.getName() + " new=" + targetNewJar.getName());
     }
@@ -48,100 +49,83 @@ public final class GomodUpdateSwapper {
                                       String expectedSha256,
                                       long timeoutMs,
                                       long pollMs) {
-        if (oldJar == null || targetNewJar == null || stagedNewJar == null) {
+        return performSwap(oldJar, targetNewJar, stagedNewJar, expectedSha256, timeoutMs, pollMs, "");
+    }
+
+    private static boolean performSwap(File oldJar, File target, File staged, String expectedSha,
+                                       long timeoutMs, long pollMs, String expectedOldSha) {
+        if (oldJar == null || target == null || staged == null || !staged.isFile() || staged.length() == 0) {
             return false;
         }
-        if (!stagedNewJar.isFile() || stagedNewJar.length() <= 0L) {
-            return false;
-        }
-        if (expectedSha256 != null && !expectedSha256.isEmpty()) {
-            String actual = sha256Hex(stagedNewJar);
-            if (!expectedSha256.equalsIgnoreCase(actual)) {
-                return false;
-            }
-        }
-
-        File targetDir = targetNewJar.getParentFile();
-        if (targetDir == null) {
-            return false;
-        }
-        if (!targetDir.exists() && !targetDir.mkdirs()) {
-            return false;
-        }
-
-        File stagingDir = stagedNewJar.getParentFile();
-        File backupFile = stagingDir != null
-                ? new File(stagingDir, oldJar.getName() + ".bak")
-                : new File(targetDir, oldJar.getName() + ".gomod-bak");
-
-        boolean hadOldJar = oldJar.exists();
-        if (hadOldJar) {
-            if (!waitAndRemoveOldJar(oldJar, backupFile, Math.max(0L, timeoutMs), Math.max(25L, pollMs))) {
-                return false;
-            }
-        }
-
-        File tempDest = new File(targetDir, targetNewJar.getName() + ".gomod-update.tmp");
+        Path replacement = null;
         try {
-            copyFile(stagedNewJar, tempDest);
-            if (tempDest.length() != stagedNewJar.length()) {
-                throw new IOException("Copied size mismatch");
-            }
-            if (expectedSha256 != null && !expectedSha256.isEmpty()) {
-                String actual = sha256Hex(tempDest);
-                if (!expectedSha256.equalsIgnoreCase(actual)) {
-                    throw new IOException("Copied SHA-256 mismatch");
+            File dir = target.getCanonicalFile().getParentFile();
+            if (dir == null || !dir.equals(oldJar.getCanonicalFile().getParentFile())) return false;
+            String sha = expectedSha == null || expectedSha.isEmpty() ? sha256Hex(staged) : expectedSha;
+            replacement = Files.createTempFile(dir.toPath(), ".gomod-update-", ".tmp");
+            copyFile(staged, replacement.toFile());
+            if (sha.isEmpty() || !sha.equalsIgnoreCase(sha256Hex(replacement.toFile()))) return false;
+
+            // Keep the lock file across runs so every helper locks the same inode.
+            try (FileChannel channel = FileChannel.open(dir.toPath().resolve(".gomod-update.lock"),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                 FileLock lock = channel.lock()) {
+                boolean sameName = oldJar.getCanonicalFile().equals(target.getCanonicalFile());
+                if (!oldJar.isFile()) return target.isFile() && sha.equalsIgnoreCase(sha256Hex(target));
+                if (!expectedOldSha.isEmpty() && !expectedOldSha.equalsIgnoreCase(sha256Hex(oldJar))) {
+                    return sameName && sha.equalsIgnoreCase(sha256Hex(target));
                 }
-            }
-            moveReplace(tempDest, targetNewJar);
-            if (backupFile.exists()) {
-                backupFile.delete();
-            }
-            return true;
-        } catch (Throwable t) {
-            try {
-                if (tempDest.exists()) {
-                    tempDest.delete();
+                if (!sameName && target.exists()) return false;
+                long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+                if (sameName) {
+                    moveWhenReleased(replacement.toFile(), target, deadline, pollMs);
+                } else {
+                    File backup = Files.createTempFile(dir.toPath(), ".gomod-rollback-", ".bak").toFile();
+                    try {
+                        copyFile(oldJar, backup);
+                        String originalSha = expectedOldSha.isEmpty() ? sha256Hex(oldJar) : expectedOldSha;
+                        if (originalSha.isEmpty() || !originalSha.equalsIgnoreCase(sha256Hex(backup))) {
+                            throw new IOException("Could not verify the rollback copy");
+                        }
+                        // Install at the active name first so an interrupted helper still leaves a loadable JAR.
+                        moveWhenReleased(replacement.toFile(), oldJar, deadline, pollMs);
+                    } catch (IOException beforeInstall) {
+                        backup.delete();
+                        throw beforeInstall;
+                    }
+                    try {
+                        Files.move(oldJar.toPath(), target.toPath());
+                    } catch (IOException renameFailed) {
+                        // Keep the verified backup if the rollback itself is blocked.
+                        if (sha.equalsIgnoreCase(sha256Hex(oldJar))) moveReplace(backup, oldJar);
+                        throw renameFailed;
+                    }
+                    backup.delete();
                 }
-            } catch (Throwable ignored) {}
-            if (hadOldJar && backupFile.isFile() && !oldJar.exists()) {
-                try {
-                    copyFile(backupFile, oldJar);
-                } catch (Throwable ignored) {}
+                return true;
             }
+        } catch (IOException | java.nio.channels.OverlappingFileLockException failure) {
             return false;
+        } finally {
+            if (replacement != null) replacement.toFile().delete();
         }
     }
 
-    private static boolean waitAndRemoveOldJar(File oldJar, File backupFile, long timeoutMs, long pollMs) {
-        long deadline = System.currentTimeMillis() + timeoutMs;
-        boolean backedUp = false;
+    private static void moveWhenReleased(File source, File dest, long deadline, long pollMs) throws IOException {
         while (true) {
-            if (!oldJar.exists()) {
-                return true;
-            }
-            if (!backedUp) {
-                try {
-                    if (backupFile.getParentFile() != null) {
-                        backupFile.getParentFile().mkdirs();
-                    }
-                    copyFile(oldJar, backupFile);
-                    backedUp = backupFile.isFile() && backupFile.length() == oldJar.length();
-                } catch (Throwable ignored) {}
-            }
             try {
-                if (Files.deleteIfExists(oldJar.toPath())) {
-                    return true;
+                moveReplace(source, dest);
+                return;
+            } catch (IOException busy) {
+                if (busy instanceof java.nio.file.AtomicMoveNotSupportedException || System.nanoTime() >= deadline) {
+                    throw busy;
                 }
-            } catch (Throwable ignored) {}
-            if (System.currentTimeMillis() >= deadline) {
-                return !oldJar.exists();
-            }
-            try {
-                Thread.sleep(pollMs);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                return !oldJar.exists();
+                try {
+                    Thread.sleep(Math.max(25L, pollMs));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException(interrupted);
+                }
             }
         }
     }
@@ -159,12 +143,8 @@ public final class GomodUpdateSwapper {
     }
 
     private static void moveReplace(File source, File dest) throws IOException {
-        try {
-            Files.move(source.toPath(), dest.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(source.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        }
+        Files.move(source.toPath(), dest.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     public static String sha256Hex(File file) {

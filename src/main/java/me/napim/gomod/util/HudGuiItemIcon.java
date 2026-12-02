@@ -84,6 +84,67 @@ public final class HudGuiItemIcon {
         HudGlState.restoreForOverlayText();
     }
 
+    /**
+     * Begins a batched inventory HUD item render pass (call before any per-slot {@code translate}/{@code scale}
+     * so GUI item lighting captures the screen-space light vectors once).
+     */
+    public static void beginInventoryHudItemBatch(Minecraft mc) {
+        if (mc == null) {
+            return;
+        }
+        GlStateManager.enableRescaleNormal();
+        RenderHelper.enableGUIStandardItemLighting();
+        GlStateManager.enableDepth();
+        GlStateManager.depthMask(true);
+        try {
+            mc.getRenderItem().zLevel = 200.0F;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Draws one inventory HUD item icon inside {@link #beginInventoryHudItemBatch}/{@link #endInventoryHudItemBatch}. */
+    public static void drawInventoryHudSlotInBatch(Minecraft mc, ItemStack stack, float x, float y,
+            float itemScale, ScaledResolution scaledResolution) {
+        if (mc == null || stack == null || stack.getItem() == null || itemScale <= 0.0f) {
+            return;
+        }
+        boolean clipGlint = stack.hasEffect();
+        if (clipGlint) {
+            int clip = Math.max(1, Math.round(16.0f * itemScale));
+            int left = (int) x;
+            int top = (int) y;
+            enableItemScissor(mc, scaledResolution, left - 1, top - 1, left + clip + 1, top + clip + 1);
+        }
+        GlStateManager.enableDepth();
+        GlStateManager.depthMask(true);
+        GlStateManager.pushMatrix();
+        GlStateManager.translate(x, y, 0.0F);
+        GlStateManager.scale(itemScale, itemScale, 1.0F);
+        try {
+            mc.getRenderItem().renderItemAndEffectIntoGUI(stack, 0, 0);
+        } catch (Throwable ignored) {
+        } finally {
+            GlStateManager.popMatrix();
+            if (clipGlint) {
+                disableItemScissor();
+            }
+        }
+    }
+
+    /** Ends a batched inventory HUD item pass and restores 2D overlay GL state once. */
+    public static void endInventoryHudItemBatch(Minecraft mc) {
+        if (mc == null) {
+            return;
+        }
+        try {
+            mc.getRenderItem().zLevel = 0.0F;
+        } catch (Throwable ignored) {
+        }
+        RenderHelper.disableStandardItemLighting();
+        GlStateManager.disableRescaleNormal();
+        HudGlState.restoreForOverlayText();
+    }
+
     private static void enableItemScissor(Minecraft mc, ScaledResolution scaledResolution, int guiLeft, int guiTop,
             int guiRight, int guiBottom) {
         if (mc == null || guiRight <= guiLeft || guiBottom <= guiTop) {

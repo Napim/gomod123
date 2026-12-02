@@ -409,6 +409,7 @@ public class BestArmorDisplay extends Gui {
       EXCLUDED_CONTAINER_NAMES.add("advanced kits");
       EXCLUDED_CONTAINER_NAMES.add("basic kits");
       EXCLUDED_CONTAINER_NAMES.add("teleporter");
+      EXCLUDED_CONTAINER_NAMES.add("spectator settings");
    }
 
    public static void toggle(boolean enable) {
@@ -477,7 +478,7 @@ public class BestArmorDisplay extends Gui {
    }
 
    /**
-    * Checks if the currently open container should be excluded from BestArmor checks
+    * Checks if the currently open container should be excluded from InventoryQoL overlays
     * (e.g., server UI chests like Kit Selector, Kill Effect Selector)
     * @return true if the current container should be excluded
     */

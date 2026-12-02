@@ -98,10 +98,8 @@ public final class PlayerTarget {
     private static long findTeamCacheTime = Long.MIN_VALUE;
     private static EntityPlayer findTeamCacheResult;
 
-    /** Per world-tick: teammate entity for item proximity (many {@code EntityItem} renders per frame). */
-    private static World teammateLootEntityCacheWorld;
-    private static long teammateLootEntityCacheTime = Long.MIN_VALUE;
-    private static EntityPlayer teammateLootEntityCache;
+    private static String findTeamCacheName;
+    private static EntityPlayer debugTeammate;
     private static final double MAX_TRACKING_DISTANCE = 1000.0D; // Increased from 250 to 1000 blocks
     private static final int CURSOR_SIZE = 16;
     private static long gameStartTime = 0L; // Track when "Survive while eliminating" message appears
@@ -142,6 +140,31 @@ public final class PlayerTarget {
     private static Position position = Position.CUSTOM;
     private static int customX = 3;
     private static int customY = 83;
+
+    // Per-frame / per-tick caches to eliminate redundant allocations and GL work
+    private static String cachedGlowModeRaw;
+    private static TeammateGlowMode cachedGlowMode = TeammateGlowMode.DISABLED;
+    private static World lastTargetInfoWorld;
+    private static long lastTargetInfoTick = Long.MIN_VALUE;
+    private static int lastTargetInfoEntityId = Integer.MIN_VALUE;
+    private static String lastTargetDisplayName;
+    private static ResourceLocation lastTargetSkin;
+    private static World lastNotFoundTabScanWorld;
+    private static long lastNotFoundTabScanTick = Long.MIN_VALUE;
+    private static long lastDistCacheTenths = Long.MIN_VALUE;
+    private static long lastDistVertCacheTenths = Long.MIN_VALUE;
+    private static int lastDistArrowState = -1;
+    private static boolean lastDistShowVertical = false;
+    private static FontRenderer lastDistFontRenderer = null;
+    private static String lastDistText = null;
+    private static int lastDistWidth = 0;
+    private static int lastHpCacheShown = Integer.MIN_VALUE;
+    private static FontRenderer lastHpFontRenderer = null;
+    private static String lastHpText = null;
+    private static int lastHpWidth = 0;
+    private static final EquipmentRenderResult SCRATCH_EQUIP_RESULT = new EquipmentRenderResult();
+    private static final ItemStack[] SCRATCH_EQUIP_ITEMS = new ItemStack[5];
+    private static final String[] EQUIP_SLOT_NAMES = {"hand", "helmet", "chestplate", "leggings", "boots"};
     
     public enum Position {
         TOP_LEFT("Top Left"),
@@ -208,6 +231,10 @@ public final class PlayerTarget {
         // Do NOT reset userSetViaGUI - respect user's manual setting across games
         targetPlayerName = null;
         lastKnownTeammate = null;
+        findTeamCacheWorld = null;
+        findTeamCacheResult = null;
+        findTeamCacheName = null;
+        debugTeammate = null;
         enabled = ConfigManager.isPlayerTargetEnabled(); // Load GUI tracker state from config
         enabledInitialized = true; // Mark as initialized
         ptCommandEnabled = false; // Reset /pt command state (it's debug only)
@@ -593,7 +620,6 @@ public final class PlayerTarget {
      */
     public static void render() {
         loadFromConfig(); // Lazy-load config on first render
-        HudGlState.restoreForOverlayText();
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) return;
         
@@ -629,7 +655,9 @@ public final class PlayerTarget {
             if (nameToShow != null && !nameToShow.isEmpty()) {
                 // Only show panel if player is actually dead, not just not loaded
                 if (KillCounter.isPlayerDead(nameToShow)) {
-                    drawTargetNotFoundPanel(mc, nameToShow);
+                    HudGlState.restoreForOverlayText();
+                    ScaledResolution sr = new ScaledResolution(mc);
+                    drawTargetNotFoundPanel(mc, sr, nameToShow);
                 }
             }
             return;
@@ -647,26 +675,36 @@ public final class PlayerTarget {
         float angle = (float)(angleToTargetDeg - playerYaw);
 
         ScaledResolution sr = new ScaledResolution(mc);
-        int cx = sr.getScaledWidth() / 2;
-        int cy = sr.getScaledHeight() / 2;
         
         // Get mouse position for tooltip detection (scaled to GUI coordinates)
-        int mouseX = org.lwjgl.input.Mouse.getX() * sr.getScaledWidth() / mc.displayWidth;
-        int mouseY = sr.getScaledHeight() - org.lwjgl.input.Mouse.getY() * sr.getScaledHeight() / mc.displayHeight - 1;
+        int mouseX = mc.currentScreen != null
+                ? org.lwjgl.input.Mouse.getX() * sr.getScaledWidth() / Math.max(1, mc.displayWidth)
+                : 0;
+        int mouseY = mc.currentScreen != null
+                ? sr.getScaledHeight() - org.lwjgl.input.Mouse.getY() * sr.getScaledHeight() / Math.max(1, mc.displayHeight) - 1
+                : 0;
 
-        // Ensure texture is available (resource or runtime fallback)
-        ensureCursorTextureLoaded();
+        HudGlState.restoreForOverlayText();
 
         // Render compact info panel at top-left: head, name, HP, and rotating cursor with distance
-        drawTopLeftPanel(mc, target, distance, angle, mouseX, mouseY);
+        drawTopLeftPanel(mc, sr, target, distance, angle, mouseX, mouseY);
     }
 
     public static TeammateGlowMode getTeammateGlowMode() {
-        return TeammateGlowMode.fromConfig(ConfigManager.getPlayerTargetGlowTeammateMode());
+        String raw = ConfigManager.getPlayerTargetGlowTeammateMode();
+        if (raw == cachedGlowModeRaw || (raw != null && raw.equals(cachedGlowModeRaw))) {
+            return cachedGlowMode;
+        }
+        TeammateGlowMode parsed = TeammateGlowMode.fromConfig(raw);
+        cachedGlowMode = parsed;
+        cachedGlowModeRaw = raw;
+        return parsed;
     }
 
     public static void setTeammateGlowMode(TeammateGlowMode mode) {
         if (mode == null) mode = TeammateGlowMode.DISABLED;
+        cachedGlowMode = mode;
+        cachedGlowModeRaw = mode.name();
         ConfigManager.setPlayerTargetGlowTeammateMode(mode.name());
     }
 
@@ -728,21 +766,11 @@ public final class PlayerTarget {
         try {
             Minecraft mc = Minecraft.getMinecraft();
             if (mc == null || mc.thePlayer == null || mc.theWorld == null) return null;
-            // findTeamPlayerFromScoreboard now handles the locked-teammate fast path
-            // internally — if lastKnownTeammate is set and alive, it returns that player.
-            EntityPlayer p = findTeamPlayerFromScoreboard(mc);
-            if (p != null) return p.getName();
-            // Entity not loaded but lastKnownTeammate might still be valid (alive, just
-            // out of render distance).  Return the locked name directly so glow logic
-            // can still match by name.
-            if (lastKnownTeammate != null && !lastKnownTeammate.isEmpty()) {
-                if (!me.napim.gomod.features.KillCounter.isPlayerDead(lastKnownTeammate)) {
-                    return lastKnownTeammate;
-                }
-                // Teammate died — clear the lock
-                lastKnownTeammate = null;
-            }
-            return null;
+            EntityPlayer debugTarget = getDebugTeammate(mc);
+            if (debugTarget != null) return debugTarget.getName();
+            if (mc.getNetHandler() == null) return null;
+            findTeamPlayerFromScoreboard(mc);
+            return findTeamCacheName;
         } catch (Throwable ignored) {}
         return null;
     }
@@ -753,35 +781,16 @@ public final class PlayerTarget {
      */
     public static EntityPlayer getCurrentTeammateEntityForLoot(Minecraft mc) {
         try {
-            if (mc == null || mc.theWorld == null) {
-                return null;
-            }
-            World w = mc.theWorld;
-            long t = w.getTotalWorldTime();
-            if (teammateLootEntityCacheWorld == w && teammateLootEntityCacheTime == t) {
-                return teammateLootEntityCache;
-            }
-            teammateLootEntityCacheWorld = w;
-            teammateLootEntityCacheTime = t;
-            EntityPlayer fromFind = findTeamPlayerFromScoreboard(mc);
-            if (fromFind != null) {
-                teammateLootEntityCache = fromFind;
-                return teammateLootEntityCache;
-            }
-            teammateLootEntityCache = null;
-            String name = getCurrentTeammateName();
-            if (name != null) {
-                for (EntityPlayer p : mc.theWorld.playerEntities) {
-                    if (p != null && p.getName() != null && name.equalsIgnoreCase(p.getName())) {
-                        teammateLootEntityCache = p;
-                        break;
-                    }
-                }
-            }
-            return teammateLootEntityCache;
+            // The scoreboard lookup already searches the loaded players for a locked name.
+            return findTeamPlayerFromScoreboard(mc);
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    public static EntityPlayer getCurrentTeammateEntityForVisuals(Minecraft mc) {
+        EntityPlayer debugTarget = getDebugTeammate(mc);
+        return debugTarget != null ? debugTarget : getCurrentTeammateEntityForLoot(mc);
     }
 
     public static boolean isNameCurrentTeammate(String name) {
@@ -801,19 +810,25 @@ public final class PlayerTarget {
             return false;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc == null) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || mc.getNetHandler() == null) {
             return false;
         }
+        EntityPlayer debugTarget = getDebugTeammate(mc);
+        if (debugTarget != null) return ep == debugTarget;
         EntityPlayer resolved = getCurrentTeammateEntityForLoot(mc);
         if (resolved != null && resolved.getEntityId() == ep.getEntityId()) {
             return true;
         }
-        if (isNameCurrentTeammate(ep.getName())) {
+        String teammateName = findTeamCacheName;
+        if (teammateName == null) {
+            return false;
+        }
+        if (teammateName.equalsIgnoreCase(ep.getName())) {
             return true;
         }
         try {
             com.mojang.authlib.GameProfile gp = ep.getGameProfile();
-            if (gp != null && gp.getName() != null && isNameCurrentTeammate(gp.getName())) {
+            if (gp != null && teammateName.equalsIgnoreCase(gp.getName())) {
                 return true;
             }
         } catch (Throwable ignored) {
@@ -1116,10 +1131,11 @@ public final class PlayerTarget {
     /**
      * Draws a panel when target is not loaded (dead/spectating/far away)
      */
-    private static void drawTargetNotFoundPanel(Minecraft mc, String playerName) {
+    private static void drawTargetNotFoundPanel(Minecraft mc, ScaledResolution sr, String playerName) {
         try {
-            HudGlState.restoreForOverlayText();
-            ScaledResolution sr = new ScaledResolution(mc);
+            if (sr == null) {
+                sr = new ScaledResolution(mc);
+            }
             int screenWidth = sr.getScaledWidth();
             int screenHeight = sr.getScaledHeight();
             
@@ -1160,28 +1176,36 @@ public final class PlayerTarget {
             ResourceLocation skin = net.minecraft.client.resources.DefaultPlayerSkin.getDefaultSkinLegacy();
             
             // Try to get cached display name first (preserves formatting even when dead)
-            if (cachedDisplayNames.containsKey(playerName)) {
-                displayName = normalizeTeammateDisplayName(cachedDisplayNames.get(playerName), playerName);
+            String cachedName = cachedDisplayNames.get(playerName);
+            if (cachedName != null) {
+                displayName = normalizeTeammateDisplayName(cachedName, playerName);
             }
             
             // Try to get cached skin first (preserves skin even when dead)
-            if (cachedPlayerSkins.containsKey(playerName)) {
-                skin = cachedPlayerSkins.get(playerName);
+            ResourceLocation cachedSkin = cachedPlayerSkins.get(playerName);
+            if (cachedSkin != null) {
+                skin = cachedSkin;
             }
             
-            // Try to get player info from tab for better formatting and skin
-            if (mc.getNetHandler() != null) {
+            // Refresh tab info at most once per world tick when player is missing/dead
+            World world = mc.theWorld;
+            long worldTick = world != null ? world.getTotalWorldTime() : Long.MIN_VALUE;
+            if (mc.getNetHandler() != null && (world != lastNotFoundTabScanWorld || worldTick != lastNotFoundTabScanTick)) {
+                lastNotFoundTabScanWorld = world;
+                lastNotFoundTabScanTick = worldTick;
                 for (NetworkPlayerInfo info : mc.getNetHandler().getPlayerInfoMap()) {
                     if (info.getGameProfile().getName().equalsIgnoreCase(playerName)) {
                         displayName = normalizeTeammateDisplayName(
                             net.minecraft.scoreboard.ScorePlayerTeam.formatPlayerName(info.getPlayerTeam(), playerName),
                             playerName);
-                        // Update cache with latest formatting
-                        cachedDisplayNames.put(playerName, displayName);
+                        if (!displayName.equals(cachedDisplayNames.get(playerName))) {
+                            cachedDisplayNames.put(playerName, displayName);
+                        }
                         if (info.getLocationSkin() != null) {
                             skin = info.getLocationSkin();
-                            // Update cached skin
-                            cachedPlayerSkins.put(playerName, skin);
+                            if (cachedPlayerSkins.get(playerName) != skin) {
+                                cachedPlayerSkins.put(playerName, skin);
+                            }
                         }
                         break;
                     }
@@ -1228,10 +1252,31 @@ public final class PlayerTarget {
         } catch (Throwable ignored) {}
     }
     
-    private static void drawTopLeftPanel(Minecraft mc, EntityPlayer target, double distance, float angleDeg, int mouseX, int mouseY) {
+    static String formatTargetDistanceText(double distanceBlocks, double verticalDelta, boolean showVertical) {
+        long distTenths = Math.round(Math.max(0.0D, distanceBlocks) * 10.0D);
+        StringBuilder sb = new StringBuilder(24);
+        sb.append(distTenths / 10L).append('.').append(distTenths % 10L).append('m');
+        if (!showVertical) {
+            return sb.toString();
+        }
+        double absVertical = Math.abs(verticalDelta);
+        String arrowColor = absVertical >= 2.0D
+                ? (verticalDelta > 0.0D ? "\u00A7a" : "\u00A7c")
+                : "\u00A7f";
+        String arrow = absVertical < 0.5D
+                ? "\u25CF"
+                : (verticalDelta > 0.0D ? "\u25B2" : "\u25BC");
+        long vertTenths = Math.round(absVertical * 10.0D);
+        sb.append(" (").append(arrowColor).append(arrow).append("\u00A7r ")
+          .append(vertTenths / 10L).append('.').append(vertTenths % 10L).append(')');
+        return sb.toString();
+    }
+
+    private static void drawTopLeftPanel(Minecraft mc, ScaledResolution sr, EntityPlayer target, double distance, float angleDeg, int mouseX, int mouseY) {
         try {
-            HudGlState.restoreForOverlayText();
-            ScaledResolution sr = new ScaledResolution(mc);
+            if (sr == null) {
+                sr = new ScaledResolution(mc);
+            }
             int screenWidth = sr.getScaledWidth();
             int screenHeight = sr.getScaledHeight();
             
@@ -1267,48 +1312,74 @@ public final class PlayerTarget {
             GlStateManager.translate(-x, -y, 0);
             
             // Transform mouse coordinates to account for scale (needed for hover detection)
-            int scaledMouseX = (int)(x + (mouseX - x) / scale);
-            int scaledMouseY = (int)(y + (mouseY - y) / scale);
+            int scaledMouseX = mc.currentScreen != null ? (int)(x + (mouseX - x) / scale) : Integer.MIN_VALUE;
+            int scaledMouseY = mc.currentScreen != null ? (int)(y + (mouseY - y) / scale) : Integer.MIN_VALUE;
             
             int headSize = 20;
             int padding = 4;
 
-            // Pre-compute text widths to size background to include cursor+distance
-            String displayName = getPlayerDisplayName(mc, target);
+            resolveTargetInfoCached(mc, target);
+            String displayName = lastTargetDisplayName != null ? lastTargetDisplayName : target.getName();
+            FontRenderer fr = mc.fontRendererObj;
             float hp = Math.max(0f, target.getHealth());
             float maxHp = Math.max(1f, target.getMaxHealth());
-            String hpText = formatHealthText(hp, maxHp);
+            int hpShown = (int) Math.ceil(hp);
+            String hpText;
+            int hpW;
+            if (hpShown == lastHpCacheShown && fr == lastHpFontRenderer && lastHpText != null) {
+                hpText = lastHpText;
+                hpW = lastHpWidth;
+            } else {
+                hpText = formatHealthText(hp, maxHp);
+                hpW = fr.getStringWidth(hpText);
+                lastHpCacheShown = hpShown;
+                lastHpFontRenderer = fr;
+                lastHpText = hpText;
+                lastHpWidth = hpW;
+            }
             int textX = x + headSize + 6;
             int iconSize = 16;
             
             // Check if target is sneaking to use different cursor
             boolean isSneaking = target.isSneaking();
             
-            String distOnlyTmp;
-            if (showVerticalDistance) {
-                double verticalDist = target.posY - mc.thePlayer.posY;
-                double absVerticalDist = Math.abs(verticalDist);
-                // Only color if vertical distance is 2 blocks or more
-                String arrowColor;
-                if (absVerticalDist >= 2.0) {
-                    arrowColor = verticalDist > 0 ? EnumChatFormatting.GREEN.toString() : EnumChatFormatting.RED.toString();
-                } else {
-                    arrowColor = EnumChatFormatting.WHITE.toString();
-                }
-                // Use circle when at same height, otherwise use arrows
-                String arrow;
-                if (absVerticalDist < 0.5) {
-                    arrow = "\u25CF"; // Circle (at same height)
-                } else {
-                    arrow = verticalDist > 0 ? "\u25B2" : "\u25BC"; // Up or Down
-                }
-                distOnlyTmp = String.format("%.1fm (%s%s" + EnumChatFormatting.RESET + " %.1f)", distance, arrowColor, arrow, absVerticalDist);
+            double verticalDist = showVerticalDistance ? (target.posY - mc.thePlayer.posY) : 0.0D;
+            double absVerticalDist = showVerticalDistance ? Math.abs(verticalDist) : 0.0D;
+            long distTenths = Math.round(Math.max(0.0D, distance) * 10.0D);
+            long vertTenths = showVerticalDistance ? Math.round(absVerticalDist * 10.0D) : 0L;
+            int arrowState;
+            if (!showVerticalDistance) {
+                arrowState = 0;
+            } else if (absVerticalDist < 0.5D) {
+                arrowState = 1;
+            } else if (absVerticalDist < 2.0D) {
+                arrowState = verticalDist > 0.0D ? 2 : 3;
             } else {
-                distOnlyTmp = String.format("%.1fm", distance);
+                arrowState = verticalDist > 0.0D ? 4 : 5;
             }
-            int nameW = mc.fontRendererObj.getStringWidth(displayName);
-            int hpW = mc.fontRendererObj.getStringWidth(hpText);
-            int distW = mc.fontRendererObj.getStringWidth(distOnlyTmp) + iconSize + 4;
+            String distText;
+            int distTextW;
+            if (distTenths == lastDistCacheTenths
+                    && vertTenths == lastDistVertCacheTenths
+                    && arrowState == lastDistArrowState
+                    && showVerticalDistance == lastDistShowVertical
+                    && fr == lastDistFontRenderer
+                    && lastDistText != null) {
+                distText = lastDistText;
+                distTextW = lastDistWidth;
+            } else {
+                distText = formatTargetDistanceText(distance, verticalDist, showVerticalDistance);
+                distTextW = fr.getStringWidth(distText);
+                lastDistCacheTenths = distTenths;
+                lastDistVertCacheTenths = vertTenths;
+                lastDistArrowState = arrowState;
+                lastDistShowVertical = showVerticalDistance;
+                lastDistFontRenderer = fr;
+                lastDistText = distText;
+                lastDistWidth = distTextW;
+            }
+            int nameW = fr.getStringWidth(displayName);
+            int distW = distTextW + iconSize + 4;
             int contentW = Math.max(nameW, Math.max(hpW, distW));
             int iconLineY = y + headSize + 4; // under player head, not under health
 
@@ -1338,13 +1409,9 @@ public final class PlayerTarget {
             GlStateManager.color(1f, 1f, 1f, 1f);
 
             // Draw player head (skin + hat layer)
-            ResourceLocation skin = net.minecraft.client.resources.DefaultPlayerSkin.getDefaultSkinLegacy();
-            try {
-                if (mc.getNetHandler() != null) {
-                    NetworkPlayerInfo info = mc.getNetHandler().getPlayerInfo(target.getUniqueID());
-                    if (info != null) skin = info.getLocationSkin();
-                }
-            } catch (Throwable ignored) {}
+            ResourceLocation skin = lastTargetSkin != null
+                    ? lastTargetSkin
+                    : net.minecraft.client.resources.DefaultPlayerSkin.getDefaultSkinLegacy();
             
             // Setup proper rendering state for skin
             GlStateManager.enableBlend();
@@ -1419,29 +1486,7 @@ public final class PlayerTarget {
             GlStateManager.popMatrix();
 
             // Distance numeric (no label) to the right of the icon
-            String distText;
-            if (showVerticalDistance) {
-                double verticalDist = target.posY - mc.thePlayer.posY;
-                double absVerticalDist = Math.abs(verticalDist);
-                // Only color if vertical distance is 2 blocks or more
-                String arrowColor;
-                if (absVerticalDist >= 2.0) {
-                    arrowColor = verticalDist > 0 ? EnumChatFormatting.GREEN.toString() : EnumChatFormatting.RED.toString();
-                } else {
-                    arrowColor = EnumChatFormatting.WHITE.toString();
-                }
-                // Use circle when at same height, otherwise use arrows
-                String arrow;
-                if (absVerticalDist < 0.5) {
-                    arrow = "\u25CF"; // Circle (at same height)
-                } else {
-                    arrow = verticalDist > 0 ? "\u25B2" : "\u25BC"; // Up or Down
-                }
-                distText = String.format("%.1fm (%s%s" + EnumChatFormatting.RESET + " %.1f)", distance, arrowColor, arrow, absVerticalDist);
-            } else {
-                distText = String.format("%.1fm", distance);
-            }
-            drawHudText(mc.fontRendererObj, distText, cursorX + iconSize + 4, cursorY + 2, 0xAAAAFF);
+            drawHudText(fr, distText, cursorX + iconSize + 4, cursorY + 2, 0xAAAAFF);
             
             // Draw player equipment (hand, helmet, chestplate, leggings, boots)
             // First item centered under cursor, rest to the right
@@ -1465,7 +1510,7 @@ public final class PlayerTarget {
                 if (scaledMouseX >= cursorX - iconSize / 2 && scaledMouseX <= cursorX + iconSize / 2 &&
                     scaledMouseY >= cursorY && scaledMouseY <= cursorY + iconSize) {
                     // Mouse is hovering over cursor icon - show coordinates tooltip
-                    drawCursorCoordinatesTooltip(mc, target, mouseX, mouseY);
+                    drawCursorCoordinatesTooltip(mc, sr, target, mouseX, mouseY);
                     // Reset color after tooltip rendering
                     GlStateManager.color(1f, 1f, 1f, 1f);
                 }
@@ -1491,7 +1536,7 @@ public final class PlayerTarget {
                         playerKit = "CUSTOM_CINDERELLAS_SLIPPERS";
                     }
                     
-                    renderItemTooltip(mc, equipResult.hoveredItem, mouseX, mouseY, playerKit, equipResult.hoveredSlotType);
+                    renderItemTooltip(mc, sr, equipResult.hoveredItem, mouseX, mouseY, playerKit, equipResult.hoveredSlotType);
                 }
             }
             HudGlState.restoreForOverlayText();
@@ -1519,81 +1564,93 @@ public final class PlayerTarget {
     }
     
     private static EquipmentRenderResult drawPlayerEquipment(Minecraft mc, EntityPlayer target, int startX, int y, int mouseX, int mouseY) {
-        EquipmentRenderResult result = new EquipmentRenderResult();
+        EquipmentRenderResult result = SCRATCH_EQUIP_RESULT;
+        result.hoveredItem = null;
+        result.hoveredSlotType = null;
         int itemSize = 18;
         int spacing = 2;
-        int currentX = startX;
-        
-        // Get all equipment
-        ItemStack[] equipment = {
-            target.getCurrentEquippedItem(),
-            target.getEquipmentInSlot(4), // Helmet
-            target.getEquipmentInSlot(3), // Chestplate
-            target.getEquipmentInSlot(2), // Leggings
-            target.getEquipmentInSlot(1)  // Boots
-        };
-        
-        // Track which item is being hovered and its slot type
-        int hoveredX = 0;
-        
-        // Render each slot (even if empty) - HORIZONTALLY
-        int[] slotTypes = {0, 4, 3, 2, 1}; // Hand (0), Helmet (4), Chestplate (3), Leggings (2), Boots (1)
-        String[] slotNames = {"hand", "helmet", "chestplate", "leggings", "boots"};
-        
-        // First pass: Draw all slot backgrounds without lighting
+
+        ItemStack[] equipment = SCRATCH_EQUIP_ITEMS;
+        equipment[0] = target.getCurrentEquippedItem();
+        equipment[1] = target.getEquipmentInSlot(4); // Helmet
+        equipment[2] = target.getEquipmentInSlot(3); // Chestplate
+        equipment[3] = target.getEquipmentInSlot(2); // Leggings
+        equipment[4] = target.getEquipmentInSlot(1); // Boots
+
+        // First pass: Draw all 5 slot backgrounds & borders in a single batched Tessellator draw
         GlStateManager.disableLighting();
+        drawEmptySlotsBatched(startX, y, equipment.length, itemSize, spacing);
+
+        boolean hoverActive = mouseX != Integer.MIN_VALUE;
+        boolean hasAnyItem = false;
+        int currentX = startX;
         for (int i = 0; i < equipment.length; i++) {
-            int slotX = startX + (i * (itemSize + spacing));
-            drawEmptySlot(mc, slotX, y, itemSize);
+            ItemStack item = equipment[i];
+            if (item != null) {
+                hasAnyItem = true;
+                if (hoverActive && mouseX >= currentX && mouseX <= currentX + itemSize && mouseY >= y && mouseY <= y + itemSize) {
+                    result.hoveredItem = item;
+                    result.hoveredSlotType = EQUIP_SLOT_NAMES[i];
+                }
+            }
+            currentX += itemSize + spacing;
         }
-        
-        // Second pass: Render items with lighting
+        if (!hasAnyItem) {
+            for (int i = 0; i < equipment.length; i++) {
+                equipment[i] = null;
+            }
+            return result;
+        }
+
+        // Second pass: Render items with shared GUI lighting + zLevel
         RenderHelper.enableGUIStandardItemLighting();
         GlStateManager.enableBlend();
         GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
         GlStateManager.enableRescaleNormal();
         GlStateManager.enableDepth();
         GlStateManager.color(1f, 1f, 1f, 1f);
-        
+        mc.getRenderItem().zLevel = 200.0F;
+
+        boolean needOverlays = false;
+        currentX = startX;
         for (int i = 0; i < equipment.length; i++) {
             ItemStack item = equipment[i];
-            int slot = slotTypes[i];
-            String slotName = slotNames[i];
-            
-            // Draw item if it exists
             if (item != null) {
-                // Set zLevel to ensure proper layering
-                mc.getRenderItem().zLevel = 200.0F;
-                
-                // Center 16x16 item in 18x18 slot (1 pixel offset)
                 mc.getRenderItem().renderItemIntoGUI(item, currentX + 1, y + 1);
-                // Render durability bar and stack count (same as InventoryHUD)
-                mc.getRenderItem().renderItemOverlayIntoGUI(mc.fontRendererObj, item, currentX + 1, y + 1, null);
-                
-                // Reset zLevel
-                mc.getRenderItem().zLevel = 0.0F;
-                
-                // Check if mouse is hovering over this item
-                if (mouseX >= currentX && mouseX <= currentX + itemSize && mouseY >= y && mouseY <= y + itemSize) {
-                    result.hoveredItem = item;
-                    result.hoveredSlotType = slotName;
-                    hoveredX = currentX;
+                if (item.stackSize != 1 || item.isItemDamaged()) {
+                    needOverlays = true;
                 }
             }
-            
             currentX += itemSize + spacing;
         }
-        
+
+        // Third pass: Render stack/durability overlays only for slots that actually need them
+        if (needOverlays) {
+            currentX = startX;
+            for (int i = 0; i < equipment.length; i++) {
+                ItemStack item = equipment[i];
+                if (item != null && (item.stackSize != 1 || item.isItemDamaged())) {
+                    mc.getRenderItem().renderItemOverlayIntoGUI(mc.fontRendererObj, item, currentX + 1, y + 1, null);
+                }
+                currentX += itemSize + spacing;
+            }
+        }
+        mc.getRenderItem().zLevel = 0.0F;
+
+        for (int i = 0; i < equipment.length; i++) {
+            equipment[i] = null;
+        }
+
         // Cleanup rendering state
         GlStateManager.disableDepth();
         GlStateManager.disableRescaleNormal();
         GlStateManager.disableBlend();
         RenderHelper.disableStandardItemLighting();
         GlStateManager.disableLighting();
-        
+
         // Reset color to white to prevent affecting other rendering
         GlStateManager.color(1f, 1f, 1f, 1f);
-        
+
         return result;
     }
     
@@ -1632,7 +1689,7 @@ public final class PlayerTarget {
     /**
      * Renders an item tooltip at the mouse position
      */
-    private static void renderItemTooltip(Minecraft mc, ItemStack item, int x, int y, String playerKit, String slotType) {
+    private static void renderItemTooltip(Minecraft mc, ScaledResolution sr, ItemStack item, int x, int y, String playerKit, String slotType) {
         try {
             @SuppressWarnings("unchecked")
             List<String> fullTooltip = item.getTooltip(mc.thePlayer, mc.gameSettings.advancedItemTooltips);
@@ -1646,7 +1703,7 @@ public final class PlayerTarget {
                     me.napim.gomod.gui.HudItemTooltipHelper.applyStoneSwordFirstLineColor(
                             tooltip, item, mc.gameSettings.advancedItemTooltips);
                 }
-                drawPlayerTargetTooltip(mc, tooltip, x, y);
+                drawPlayerTargetTooltip(mc, sr, tooltip, x, y);
                 return;
             }
             
@@ -1731,7 +1788,7 @@ public final class PlayerTarget {
             // Add non-enchantment lines (durability, lore, etc.)
             for (int i = 1; i < fullTooltip.size(); i++) {
                 String line = fullTooltip.get(i);
-                String lowerLine = line.toLowerCase().replaceAll("§[0-9a-fk-or]", "");
+                String lowerLine = SECTION_CODE_PATTERN.matcher(line.toLowerCase(Locale.ROOT)).replaceAll("");
                 // Skip enchantment lines, add everything else
                 boolean isEnchant = lowerLine.contains("protection") || lowerLine.contains("sharpness") ||
                     lowerLine.contains("unbreaking") || lowerLine.contains("thorns") ||
@@ -1742,11 +1799,11 @@ public final class PlayerTarget {
             }
             
             if (tooltip.isEmpty()) return;
-            drawPlayerTargetTooltip(mc, tooltip, x, y);
+            drawPlayerTargetTooltip(mc, sr, tooltip, x, y);
         } catch (Throwable ignored) {}
     }
 
-    private static void drawPlayerTargetTooltip(Minecraft mc, List<String> tooltip, int x, int y) {
+    private static void drawPlayerTargetTooltip(Minecraft mc, ScaledResolution sr, List<String> tooltip, int x, int y) {
         try {
             if (tooltip == null || tooltip.isEmpty()) {
                 return;
@@ -1767,7 +1824,9 @@ public final class PlayerTarget {
 
             x += 12;
 
-            ScaledResolution sr = new ScaledResolution(mc);
+            if (sr == null) {
+                sr = new ScaledResolution(mc);
+            }
             if (x + tooltipWidth + 10 > sr.getScaledWidth()) {
                 x = sr.getScaledWidth() - tooltipWidth - 10;
             }
@@ -1869,6 +1928,48 @@ public final class PlayerTarget {
             Gui.drawRect(x + size - 1, y, x + size, y + size, borderColor);
         } catch (Throwable ignored) {}
     }
+
+    private static void drawEmptySlotsBatched(int startX, int y, int slotCount, int slotSize, int spacing) {
+        try {
+            float bgR = 26.0F / 255.0F;
+            float bgA = 192.0F / 255.0F;
+            float bR = 55.0F / 255.0F;
+            float bA = 128.0F / 255.0F;
+
+            GlStateManager.disableTexture2D();
+            GlStateManager.enableBlend();
+            GlStateManager.disableAlpha();
+            GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+
+            net.minecraft.client.renderer.Tessellator tessellator = net.minecraft.client.renderer.Tessellator.getInstance();
+            net.minecraft.client.renderer.WorldRenderer wr = tessellator.getWorldRenderer();
+            wr.begin(7, net.minecraft.client.renderer.vertex.DefaultVertexFormats.POSITION_COLOR);
+            int step = slotSize + spacing;
+            for (int i = 0; i < slotCount; i++) {
+                int sx = startX + i * step;
+                // Background quad
+                addSolidColorQuad(wr, sx, y, sx + slotSize, y + slotSize, bgR, bgR, bgR, bgA);
+                // Border quads (top, bottom, left, right)
+                addSolidColorQuad(wr, sx, y, sx + slotSize, y + 1, bR, bR, bR, bA);
+                addSolidColorQuad(wr, sx, y + slotSize - 1, sx + slotSize, y + slotSize, bR, bR, bR, bA);
+                addSolidColorQuad(wr, sx, y, sx + 1, y + slotSize, bR, bR, bR, bA);
+                addSolidColorQuad(wr, sx + slotSize - 1, y, sx + slotSize, y + slotSize, bR, bR, bR, bA);
+            }
+            tessellator.draw();
+
+            GlStateManager.disableBlend();
+            GlStateManager.enableAlpha();
+            GlStateManager.enableTexture2D();
+        } catch (Throwable ignored) {}
+    }
+
+    private static void addSolidColorQuad(net.minecraft.client.renderer.WorldRenderer wr,
+            int left, int top, int right, int bottom, float r, float g, float b, float a) {
+        wr.pos(left, bottom, 0.0D).color(r, g, b, a).endVertex();
+        wr.pos(right, bottom, 0.0D).color(r, g, b, a).endVertex();
+        wr.pos(right, top, 0.0D).color(r, g, b, a).endVertex();
+        wr.pos(left, top, 0.0D).color(r, g, b, a).endVertex();
+    }
     
     private static String formatHealthText(float hp, float maxHp) {
         try {
@@ -1941,6 +2042,8 @@ public final class PlayerTarget {
      * Scoreboard teammate for HUD lock, glow, and trail — independent of {@link #isEnabled()}.
      */
     private static EntityPlayer findTargetForTeammateLock(Minecraft mc) {
+        EntityPlayer debugTarget = getDebugTeammate(mc);
+        if (debugTarget != null) return debugTarget;
         if (targetPlayerName != null && !targetPlayerName.isEmpty()) {
             for (EntityPlayer p : mc.theWorld.playerEntities) {
                 if (p == mc.thePlayer) {
@@ -1961,24 +2064,73 @@ public final class PlayerTarget {
         return findTeamPlayerFromScoreboard(mc);
     }
 
-    private static void applyTeammateLockFromEntity(Minecraft mc, EntityPlayer target) {
-        String targetName = target.getName();
-        if (targetName != null && !KillCounter.isPlayerDead(targetName)) {
-            if (lastKnownTeammate == null || lastKnownTeammate.equalsIgnoreCase(targetName)) {
-                lastKnownTeammate = targetName;
-            }
+    private static void resolveTargetInfoCached(Minecraft mc, EntityPlayer target) {
+        World world = mc != null ? mc.theWorld : null;
+        long worldTick = world != null ? world.getTotalWorldTime() : Long.MIN_VALUE;
+        int entityId = target.getEntityId();
+        if (world != null && world == lastTargetInfoWorld && worldTick == lastTargetInfoTick && entityId == lastTargetInfoEntityId) {
+            return;
         }
         String formattedName = getPlayerDisplayName(mc, target);
-        cachedDisplayNames.put(targetName, formattedName);
+        ResourceLocation skin = null;
         try {
-            if (mc.getNetHandler() != null) {
+            if (mc != null && mc.getNetHandler() != null) {
                 NetworkPlayerInfo info = mc.getNetHandler().getPlayerInfo(target.getUniqueID());
-                if (info != null && info.getLocationSkin() != null) {
-                    cachedPlayerSkins.put(target.getName(), info.getLocationSkin());
+                if (info != null) {
+                    skin = info.getLocationSkin();
                 }
             }
         } catch (Throwable ignored) {
         }
+        lastTargetInfoWorld = world;
+        lastTargetInfoTick = worldTick;
+        lastTargetInfoEntityId = entityId;
+        lastTargetDisplayName = formattedName;
+        lastTargetSkin = skin;
+    }
+
+    private static void applyTeammateLockFromEntity(Minecraft mc, EntityPlayer target) {
+        String targetName = target.getName();
+        if (target != debugTeammate && targetName != null && !KillCounter.isPlayerDead(targetName)) {
+            if (!targetName.equals(lastKnownTeammate)
+                    && (lastKnownTeammate == null || lastKnownTeammate.equalsIgnoreCase(targetName))) {
+                lastKnownTeammate = targetName;
+                findTeamCacheWorld = null;
+            }
+        }
+        resolveTargetInfoCached(mc, target);
+        if (lastTargetDisplayName != null && !lastTargetDisplayName.equals(cachedDisplayNames.get(targetName))) {
+            cachedDisplayNames.put(targetName, lastTargetDisplayName);
+        }
+        if (lastTargetSkin != null && cachedPlayerSkins.get(targetName) != lastTargetSkin) {
+            cachedPlayerSkins.put(targetName, lastTargetSkin);
+        }
+    }
+
+    /** In-memory target for testing the enabled tracker modules in a lobby. */
+    public static boolean setDebugTeammate(String name) {
+        if (!me.napim.gomod.GomodInternalFeatures.isEnabled()) return false;
+        if (name == null) {
+            debugTeammate = null;
+            return true;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.theWorld == null) return false;
+        for (EntityPlayer player : mc.theWorld.playerEntities) {
+            if (player != mc.thePlayer && !player.isDead && name.equalsIgnoreCase(player.getName())) {
+                debugTeammate = player;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static EntityPlayer getDebugTeammate(Minecraft mc) {
+        if (debugTeammate != null && (debugTeammate.worldObj != mc.theWorld || debugTeammate.isDead
+                || mc.theWorld.getEntityByID(debugTeammate.getEntityId()) != debugTeammate)) {
+            debugTeammate = null;
+        }
+        return debugTeammate;
     }
 
     private static EntityPlayer findTarget(Minecraft mc) {
@@ -2075,7 +2227,7 @@ public final class PlayerTarget {
     /**
      * Draws a tooltip showing the target's coordinates when hovering over the cursor
      */
-    private static void drawCursorCoordinatesTooltip(Minecraft mc, EntityPlayer target, int mouseX, int mouseY) {
+    private static void drawCursorCoordinatesTooltip(Minecraft mc, ScaledResolution sr, EntityPlayer target, int mouseX, int mouseY) {
         try {
             // Format coordinates
             String coords = String.format("X: %.1f  Y: %.1f  Z: %.1f", 
@@ -2090,7 +2242,9 @@ public final class PlayerTarget {
             int tooltipY = mouseY - 12;
             
             // Keep tooltip on screen
-            ScaledResolution sr = new ScaledResolution(mc);
+            if (sr == null) {
+                sr = new ScaledResolution(mc);
+            }
             if (tooltipX + tooltipWidth > sr.getScaledWidth()) {
                 tooltipX = sr.getScaledWidth() - tooltipWidth - 4;
             }
@@ -2283,7 +2437,7 @@ public final class PlayerTarget {
     }
 
     private static EntityPlayer findTeamPlayerFromScoreboard(Minecraft mc) {
-        if (mc == null || mc.theWorld == null || mc.getNetHandler() == null) {
+        if (mc == null || mc.theWorld == null || mc.thePlayer == null || mc.getNetHandler() == null) {
             return null;
         }
         World w = mc.theWorld;
@@ -2294,6 +2448,8 @@ public final class PlayerTarget {
         findTeamCacheWorld = w;
         findTeamCacheTime = t;
         findTeamCacheResult = findTeamPlayerFromScoreboardImpl(mc);
+        // Keep the locked name while the live teammate is outside render distance.
+        findTeamCacheName = findTeamCacheResult != null ? findTeamCacheResult.getName() : lastKnownTeammate;
         return findTeamCacheResult;
     }
 
@@ -2436,7 +2592,7 @@ public final class PlayerTarget {
      * - Long hex strings like "a908203421f7" (14 chars, all hex)
      * - Pure hex strings longer than 10 chars
      */
-    private static boolean isValidTeamName(String teamName) {
+    static boolean isValidTeamName(String teamName) {
         if (teamName == null || teamName.isEmpty()) {
             return false;
         }
@@ -2451,22 +2607,36 @@ public final class PlayerTarget {
             return false;
         }
         
+        boolean allHex = true;
+        boolean hasNonHexLetter = false;
+        int len = teamName.length();
+        for (int i = 0; i < len; i++) {
+            char c = teamName.charAt(i);
+            boolean isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!isHex) {
+                allHex = false;
+                if ((c >= 'g' && c <= 'z') || (c >= 'G' && c <= 'Z')) {
+                    hasNonHexLetter = true;
+                }
+            }
+        }
+        
         // Check if it's a pure hex string (all hexadecimal characters)
         // Team names longer than 10 chars that are pure hex are likely rank-based teams from lobby
-        if (teamName.length() > 10 && teamName.matches("^[0-9a-fA-F]+$")) {
+        if (len > 10 && allHex) {
             // This looks like a hex string - probably a rank-based team from lobby
             return false;
         }
         
         // If it contains at least one letter (non-hex), it's probably a real team name
-        if (teamName.matches(".*[g-zG-Z].*")) {
+        if (hasNonHexLetter) {
             return true; // Contains letters beyond hex range, likely a real team name
         }
         
         // If it's all hex but short (<=10), might be valid (like color codes)
         // But if it's long and all hex, reject it
-        if (teamName.matches("^[0-9a-fA-F]+$")) {
-            return teamName.length() <= 10;
+        if (allHex) {
+            return len <= 10;
         }
         
         // Default: allow it if we can't determine it's invalid
@@ -2478,15 +2648,26 @@ public final class PlayerTarget {
      * Real players: 3-16 chars, only letters, numbers, underscore
      * NPCs: Random strings like "9lv5qpr1j8", all lowercase, start with digit
      */
-    private static boolean isRealPlayerName(String name) {
+    static boolean isRealPlayerName(String name) {
         if (name == null || name.length() < 3 || name.length() > 16) return false;
         
-        // Must match Minecraft username pattern
-        if (!name.matches("^[a-zA-Z0-9_]+$")) return false;
+        int len = name.length();
+        boolean npcPattern = len == 10 && name.charAt(0) >= '0' && name.charAt(0) <= '9';
+        for (int i = 0; i < len; i++) {
+            char c = name.charAt(i);
+            boolean lowerOrDigit = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+            boolean upper = c >= 'A' && c <= 'Z';
+            if (!lowerOrDigit && !upper && c != '_') {
+                return false;
+            }
+            if (i > 0 && npcPattern && !lowerOrDigit) {
+                npcPattern = false;
+            }
+        }
         
         // NPCs often start with a digit and are all lowercase
         // Real players usually have mixed case or start with a letter
-        if (name.matches("^[0-9][a-z0-9]{9}$")) {
+        if (npcPattern) {
             return false; // Likely an NPC (10 chars, starts with digit, all lowercase)
         }
         

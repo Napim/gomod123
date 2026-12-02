@@ -20,7 +20,7 @@ public final class RouteGroundSnap {
     private RouteGroundSnap() {
     }
 
-    private static boolean blocksMovement(World world, BlockPos p) {
+    static boolean blocksMovement(World world, BlockPos p) {
         if (world == null || p == null) {
             return false;
         }
@@ -28,7 +28,7 @@ public final class RouteGroundSnap {
         return st.getBlock().getMaterial().blocksMovement();
     }
 
-    private static double blockTopOffset(World world, BlockPos p) {
+    static double blockTopOffset(World world, BlockPos p) {
         if (world == null || p == null) {
             return 1.0;
         }
@@ -45,6 +45,77 @@ public final class RouteGroundSnap {
         } catch (Throwable ignored) {
             return 1.0;
         }
+    }
+
+    /**
+     * Returns true if {@code (x, y, z)} lies inside or within {@code pad} blocks of any solid
+     * block's actual 3D bounding box (handles lower/upper half-slabs, stairs, chests, and full blocks).
+     */
+    public static boolean isPointNearSolidBlock(World world, double x, double y, double z, double pad) {
+        if (world == null) {
+            return false;
+        }
+        double p = Math.max(0.0, pad);
+        int minBx = MathHelper.floor_double(x - p);
+        int maxBx = MathHelper.floor_double(x + p);
+        int minBy = MathHelper.floor_double(y - p);
+        int maxBy = MathHelper.floor_double(y + p);
+        int minBz = MathHelper.floor_double(z - p);
+        int maxBz = MathHelper.floor_double(z + p);
+        for (int bx = minBx; bx <= maxBx; bx++) {
+            for (int by = minBy; by <= maxBy; by++) {
+                if (by < 0 || by > 255) {
+                    continue;
+                }
+                for (int bz = minBz; bz <= maxBz; bz++) {
+                    BlockPos pos = new BlockPos(bx, by, bz);
+                    if (!blocksMovement(world, pos)) {
+                        continue;
+                    }
+                    try {
+                        net.minecraft.block.Block b = world.getBlockState(pos).getBlock();
+                        b.setBlockBoundsBasedOnState(world, pos);
+                        double minX = bx + b.getBlockBoundsMinX() - p;
+                        double maxX = bx + b.getBlockBoundsMaxX() + p;
+                        double minY = by + b.getBlockBoundsMinY() - p;
+                        double maxY = by + b.getBlockBoundsMaxY() + p;
+                        double minZ = bz + b.getBlockBoundsMinZ() - p;
+                        double maxZ = bz + b.getBlockBoundsMaxZ() + p;
+                        if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ) {
+                            return true;
+                        }
+                    } catch (Throwable ignored) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Samples along segment {@code A -> B} so chords cannot clip corners of half-slabs or ledges
+     * even when both endpoints sit in open air.
+     */
+    public static boolean isSegmentNearSolidBlock(World world,
+                                                  double ax, double ay, double az,
+                                                  double bx, double by, double bz,
+                                                  double pad) {
+        if (world == null) {
+            return false;
+        }
+        double dx = bx - ax;
+        double dy = by - ay;
+        double dz = bz - az;
+        double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        int steps = Math.max(1, (int) Math.ceil(len / 0.12));
+        for (int i = 0; i <= steps; i++) {
+            double t = i / (double) steps;
+            if (isPointNearSolidBlock(world, ax + dx * t, ay + dy * t, az + dz * t, pad)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

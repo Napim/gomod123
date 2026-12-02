@@ -58,6 +58,8 @@ public class BlitzKitTimerHUD {
     private static long kitReadyAtMs = -1L;
 
     private static long readyTextUntilMs = -1L;
+    private static long lastFormattedCountdownKey = Long.MIN_VALUE;
+    private static String lastFormattedCountdownLine = null;
 
 
 
@@ -451,8 +453,16 @@ public class BlitzKitTimerHUD {
         if (kitReadyAtMs > 0 && now < kitReadyAtMs) {
 
             long remainingMs = kitReadyAtMs - now;
-
-            return EnumChatFormatting.GOLD + "Kit in " + EnumChatFormatting.RED + formatCountdownDisplay(remainingMs);
+            long key = remainingMs > COUNTDOWN_DECIMAL_THRESHOLD_MS
+                    ? Math.max(0L, (remainingMs + 999L) / 1000L)
+                    : -1L - Math.round(Math.max(0.0, remainingMs / 1000.0) * 10.0);
+            if (key == lastFormattedCountdownKey && lastFormattedCountdownLine != null) {
+                return lastFormattedCountdownLine;
+            }
+            String line = EnumChatFormatting.GOLD + "Kit in " + EnumChatFormatting.RED + formatCountdownDisplay(remainingMs);
+            lastFormattedCountdownKey = key;
+            lastFormattedCountdownLine = line;
+            return line;
 
         }
 
@@ -492,28 +502,25 @@ public class BlitzKitTimerHUD {
 
 
 
-    private static String formatMmSs(long millis) {
-
+    static String formatMmSs(long millis) {
         long totalSeconds = Math.max(0L, (millis + 999L) / 1000L);
-
         long minutes = totalSeconds / 60L;
-
         long seconds = totalSeconds % 60L;
-
-        return String.format(Locale.ROOT, "%d:%02d", minutes, seconds);
-
+        StringBuilder sb = new StringBuilder(6);
+        sb.append(minutes).append(':');
+        if (seconds < 10L) {
+            sb.append('0');
+        }
+        sb.append(seconds);
+        return sb.toString();
     }
 
-
-
-    private static String formatTenthsSeconds(long remainingMs) {
-
+    static String formatTenthsSeconds(long remainingMs) {
         double secs = Math.max(0.0, remainingMs / 1000.0);
-
-        secs = Math.round(secs * 10.0) / 10.0;
-
-        return String.format(Locale.ROOT, "%.1f", secs);
-
+        long tenths = Math.round(secs * 10.0);
+        StringBuilder sb = new StringBuilder(6);
+        sb.append(tenths / 10L).append('.').append(tenths % 10L);
+        return sb.toString();
     }
 
 

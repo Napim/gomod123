@@ -120,9 +120,9 @@ public class ConfigManager {
     });
     private static volatile ScheduledFuture<?> pendingSave = null;
     private static final long SAVE_DELAY_MS = 2000; // 2 second debounce
-    private static String lastPersistedConfigJson = null;
-    private static String lastPersistedConfigPath = null;
-    private static long lastPersistedConfigModified = Long.MIN_VALUE;
+    // Separate the local baseline from disk: this client's live fields may be older than another client's.
+    private static JsonObject lastLocalConfig;
+    private static JsonObject configBeforeNormalization;
     private static volatile boolean lastSaveDeferred;
     
     // Default settings
@@ -241,6 +241,9 @@ public class ConfigManager {
     private static boolean deathmatchTimerBossBarEnabled = true;
     /** Remaining seconds threshold at which the Deathmatch Timer boss bar appears (5..60, default 30). */
     private static int deathmatchTimerBossBarThresholdSeconds = 30;
+    private static int deathmatchTimerHudOffsetCenterX;
+    private static final int DEFAULT_DEATHMATCH_TIMER_HUD_POS_Y = 59;
+    private static int deathmatchTimerHudPosY = DEFAULT_DEATHMATCH_TIMER_HUD_POS_Y;
     /** Mutes stepping sounds of local-player-spawned Ocelots & Witches during Hypixel Blitz matches. */
     private static boolean silentSpawnedMobStepsEnabled = false;
     private static boolean silentSpawnedOcelotSteps = true;
@@ -384,6 +387,8 @@ public class ConfigManager {
 	private static boolean horseFoodNametagEnabled = true; // Show food nametag above tracked horse/donkey
 	private static boolean horseDonkeyTextShadow = true;
 	private static boolean gomodMenuMoveEnabled = false; // Allow movement while gomod menus are open
+	private static boolean gomodMenuKeybindEnabled = true; // Allow the Open gomod Menu keybind
+	private static Integer gomodMenuKeyCode; // Null preserves the existing Minecraft binding.
 	private static boolean gomodMenuDragLookEnabled = false;
 	private static boolean minecraftMenuControlsEnabled = false;
 	private static boolean lunarMenuControlsEnabled = false;
@@ -397,6 +402,8 @@ public class ConfigManager {
 	private static boolean forceReplayPlayerHealthTagsEnabled = true;
 	/** Draw the entity hitbox for Blitz #rekt finisher armor-stand holograms. */
 	private static boolean blitzRektHitboxOverlayEnabled = false;
+	/** Lift supported Blitz pregame lobbies visually into the live game map. */
+	private static boolean blitzPregameViewEnabled = false;
 	/** Extra client-side calibration padding around the Blitz #rekt collision outline, in blocks. */
 	private static double blitzRektHitboxPreviewLeft = BlitzRektHitboxDefaultsMigration.DEFAULT_LEFT;
 	private static double blitzRektHitboxPreviewRight = BlitzRektHitboxDefaultsMigration.DEFAULT_RIGHT;
@@ -1157,6 +1164,7 @@ public class ConfigManager {
     private static boolean lunarCosmeticSourceBadgesEnabled = false;
     /** Weave/Lunar only: usernames whose remote Lunar cosmetic layers/companions are hidden locally. */
     private static final ArrayList<String> lunarTweaksHiddenCosmeticPlayers = new ArrayList<String>();
+    private static volatile boolean lunarTweaksHasHiddenCosmeticPlayers = false;
     /** Weave/Lunar only: hide the local Lunar+ plus glyph without changing account entitlement. */
     private static boolean lunarPlusHideBadge = false;
     /** OFF | PLAYER | NICK — last disguise to restore (see disguiseReconnect* fields). */
@@ -1241,6 +1249,8 @@ public class ConfigManager {
             disguiseHideLunarCosmeticsDefaultMigrated = true;
             loadedFromCorruptConfig = false;
             loaded = true;
+            configBeforeNormalization = new JsonObject();
+            lastLocalConfig = buildConfigJsonFromCurrentState();
             saveConfig();
             return;
         }
@@ -1248,6 +1258,7 @@ public class ConfigManager {
         try (BufferedReader reader = Files.newBufferedReader(configFile.toPath(), StandardCharsets.UTF_8)) {
             JsonParser parser = new JsonParser();
             config = parser.parse(reader).getAsJsonObject();
+            configBeforeNormalization = parser.parse(config.toString()).getAsJsonObject();
             migrateRelayGameFeatureDefaults = RelayFeatureDefaultsMigration.migrate(config);
             relayGameFeaturesDefaultsVersion = RelayFeatureDefaultsMigration.readVersion(config);
             migrateReplayHealthTagsDefaults = ReplayHealthTagsDefaultsMigration.migrate(config);
@@ -1538,6 +1549,10 @@ public class ConfigManager {
                 deathmatchTimerBossBarThresholdSeconds = Math.max(5, Math.min(60,
                         config.get("deathmatchTimerBossBarThresholdSeconds").getAsInt()));
             }
+            deathmatchTimerHudOffsetCenterX = config.has("deathmatchTimerHudOffsetCenterX")
+                    ? config.get("deathmatchTimerHudOffsetCenterX").getAsInt() : 0;
+            deathmatchTimerHudPosY = config.has("deathmatchTimerHudPosY")
+                    ? config.get("deathmatchTimerHudPosY").getAsInt() : DEFAULT_DEATHMATCH_TIMER_HUD_POS_Y;
             if (config.has("silentSpawnedMobStepsEnabled")) {
                 silentSpawnedMobStepsEnabled = config.get("silentSpawnedMobStepsEnabled").getAsBoolean();
             }
@@ -1827,6 +1842,13 @@ public class ConfigManager {
 		if (config.has("gomodMenuDragLookEnabled")) { gomodMenuDragLookEnabled = config.get("gomodMenuDragLookEnabled").getAsBoolean(); } if (config.has("gomodMenuMoveEnabled")) {
 			gomodMenuMoveEnabled = config.get("gomodMenuMoveEnabled").getAsBoolean();
 		}
+		if (config.has("gomodMenuKeybindEnabled")) {
+			gomodMenuKeybindEnabled = config.get("gomodMenuKeybindEnabled").getAsBoolean();
+		} else {
+			gomodMenuKeybindEnabled = true;
+		}
+		gomodMenuKeyCode = config.has("gomodMenuKeyCode") && !config.get("gomodMenuKeyCode").isJsonNull()
+				? config.get("gomodMenuKeyCode").getAsInt() : null;
 		if (config.has("minecraftMenuControlsEnabled")) {
 			minecraftMenuControlsEnabled = config.get("minecraftMenuControlsEnabled").getAsBoolean();
 		}
@@ -1850,6 +1872,9 @@ public class ConfigManager {
 		}
 		if (config.has("blitzRektHitboxOverlayEnabled")) {
 			blitzRektHitboxOverlayEnabled = config.get("blitzRektHitboxOverlayEnabled").getAsBoolean();
+		}
+		if (config.has("blitzPregameViewEnabled")) {
+			blitzPregameViewEnabled = config.get("blitzPregameViewEnabled").getAsBoolean();
 		}
 		blitzRektHitboxPreviewLeft = readBlitzRektPreviewPadding(
 				config, "blitzRektHitboxPreviewLeft", BlitzRektHitboxDefaultsMigration.DEFAULT_LEFT);
@@ -3126,6 +3151,7 @@ public class ConfigManager {
                 }
             }
         }
+        lunarTweaksHasHiddenCosmeticPlayers = !lunarTweaksHiddenCosmeticPlayers.isEmpty();
         if (config.has("lunarPlusHideBadge")) {
             try {
                 lunarPlusHideBadge = config.get("lunarPlusHideBadge").getAsBoolean();
@@ -3162,6 +3188,7 @@ public class ConfigManager {
 
             boolean publicLunarDefaultsChanged = applyPublicLunarDefaults();
             HudOpacitySliderBoxInsets.loadFromConfig(config);
+            lastLocalConfig = buildConfigJsonFromCurrentState();
 
 			if (migrateLunarCosmeticsDefault || migrateRelayGameFeatureDefaults
 					|| migrateReplayHealthTagsDefaults || migrateKillCounterKeAllChatDefaults
@@ -3334,6 +3361,8 @@ public class ConfigManager {
         config.addProperty("blitzPregameHypixelStatus", blitzPregameHypixelStatus);
         config.addProperty("deathmatchTimerBossBarEnabled", deathmatchTimerBossBarEnabled);
         config.addProperty("deathmatchTimerBossBarThresholdSeconds", deathmatchTimerBossBarThresholdSeconds);
+        config.addProperty("deathmatchTimerHudOffsetCenterX", deathmatchTimerHudOffsetCenterX);
+        config.addProperty("deathmatchTimerHudPosY", deathmatchTimerHudPosY);
         config.addProperty("silentSpawnedMobStepsEnabled", silentSpawnedMobStepsEnabled);
         config.addProperty("silentSpawnedOcelotSteps", silentSpawnedOcelotSteps);
         config.addProperty("silentSpawnedWitchSteps", silentSpawnedWitchSteps);
@@ -3443,6 +3472,8 @@ public class ConfigManager {
 		config.addProperty("horseFoodNametagEnabled", horseFoodNametagEnabled);
 		config.addProperty("horseDonkeyTextShadow", horseDonkeyTextShadow);
 		config.addProperty("gomodMenuMoveEnabled", gomodMenuMoveEnabled);
+		config.addProperty("gomodMenuKeybindEnabled", gomodMenuKeybindEnabled);
+		if (gomodMenuKeyCode != null) config.addProperty("gomodMenuKeyCode", gomodMenuKeyCode);
 		config.addProperty("gomodMenuDragLookEnabled", gomodMenuDragLookEnabled);
 		config.addProperty("minecraftMenuControlsEnabled", minecraftMenuControlsEnabled);
 		config.addProperty("lunarMenuControlsEnabled", lunarMenuControlsEnabled);
@@ -3451,6 +3482,7 @@ public class ConfigManager {
 		config.addProperty("hypixelTabQuitGhostHideEnabled", hypixelTabQuitGhostHideEnabled);
 		config.addProperty("forceReplayPlayerHealthTagsEnabled", forceReplayPlayerHealthTagsEnabled);
 		config.addProperty("blitzRektHitboxOverlayEnabled", blitzRektHitboxOverlayEnabled);
+		config.addProperty("blitzPregameViewEnabled", blitzPregameViewEnabled);
 		config.addProperty("blitzRektHitboxPreviewLeft", blitzRektHitboxPreviewLeft);
 		config.addProperty("blitzRektHitboxPreviewRight", blitzRektHitboxPreviewRight);
 		config.addProperty("blitzRektHitboxPreviewUp", blitzRektHitboxPreviewUp);
@@ -3915,22 +3947,40 @@ public class ConfigManager {
                 saveConfig();
                 return;
             }
-            preserveSavedBetterPlayerFormat(configFile);
-            JsonObject config = buildConfigJsonFromCurrentState();
-            String serialized = GSON.toJson(config);
-            String absolutePath = configFile.getAbsolutePath();
-
-            // Some live features call their setters with the current value every tick. Do not rewrite and flush a
-            // large JSON file unless its serialized state actually changed. The timestamp check still permits an
-            // externally replaced profile/config to be restored even when our in-memory state is unchanged.
-            if (serialized.equals(lastPersistedConfigJson)
-                    && absolutePath.equals(lastPersistedConfigPath)
-                    && configFile.exists()
-                    && configFile.lastModified() == lastPersistedConfigModified) {
+            JsonObject disk = new JsonObject();
+            if (configFile.isFile()) {
+                try (BufferedReader reader = Files.newBufferedReader(configFile.toPath(), StandardCharsets.UTF_8)) {
+                    disk = new JsonParser().parse(reader).getAsJsonObject();
+                } catch (RuntimeException malformed) {
+                    throw new IOException("Cannot merge settings into an unreadable configuration", malformed);
+                }
+            }
+            preserveSavedBetterPlayerFormat(disk);
+            JsonObject local = buildConfigJsonFromCurrentState();
+            if (configBeforeNormalization == null && !betterPlayerFormatDirty && configFile.isFile()
+                    && local.equals(lastLocalConfig)) return;
+            JsonObject merged = disk;
+            if (lastLocalConfig == null || !configFile.isFile()) {
+                merged = local;
+            } else {
+                if (configBeforeNormalization != null) {
+                    // Apply initial defaults/migrations only where the disk still contains the loaded value.
+                    merged = ConfigFileMerge.apply(configBeforeNormalization, lastLocalConfig, disk, true);
+                }
+                merged = ConfigFileMerge.apply(lastLocalConfig, local, merged, false);
+            }
+            if (betterPlayerFormatDirty) {
+                merged.add("killCounterBetterPlayerFormat", local.get("killCounterBetterPlayerFormat"));
+                merged.add("killCounterKillEffectTabMode", local.get("killCounterKillEffectTabMode"));
+            }
+            if (configFile.isFile() && merged.equals(disk)) {
+                lastLocalConfig = local;
+                configBeforeNormalization = null;
                 loaded = true;
                 betterPlayerFormatDirty = false;
                 return;
             }
+            String serialized = GSON.toJson(merged);
 
             // Readers must see a complete JSON document, including during simultaneous client exits.
             Path staged = Files.createTempFile(configDirFile.toPath(), "gomodConfig-", ".tmp");
@@ -3952,14 +4002,13 @@ public class ConfigManager {
             } finally {
                 Files.deleteIfExists(staged);
             }
-            lastPersistedConfigJson = serialized;
-            lastPersistedConfigPath = absolutePath;
-            lastPersistedConfigModified = configFile.lastModified();
+            lastLocalConfig = local;
+            configBeforeNormalization = null;
             betterPlayerFormatDirty = false;
 
             // Persist a tiny "user defaults" snapshot for HUD layout so fresh installs / defaults-based profiles
             // can start with the user's preferred placement.
-            persistUserHudDefaultsQuietly();
+            persistUserHudDefaultsQuietly(merged);
             
             System.out.println("[ConfigManager] Saved configuration to " + getConfigFile().getAbsolutePath());
             loaded = true;
@@ -3975,21 +4024,14 @@ public class ConfigManager {
         catch (OverlappingFileLockException busy) { return null; }
     }
 
-    /** An untouched stale client must not turn another client's newer format choice back OFF. */
-    private static void preserveSavedBetterPlayerFormat(File file) {
-        if (betterPlayerFormatDirty || !file.isFile()) return;
-        try (BufferedReader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8)) {
-            JsonObject saved = new JsonParser().parse(reader).getAsJsonObject();
-            if (!saved.has("killCounterBetterPlayerFormat") && !saved.has("killCounterChatStyleTab")
-                    && !saved.has("killCounterChatStyleNametag")) return;
-            String mode = readBetterPlayerFormat(saved);
-            if (!mode.equals(killCounterBetterPlayerFormat)) {
-                killCounterBetterPlayerFormat = mode;
-                enforceBetterPlayerFormatCompatibility();
-                KillCounter.markTabCompositionDirty();
-            }
-        } catch (Exception unreadable) {
-            // Keep the loaded/user-selected value if an older process left an incomplete document.
+    private static void preserveSavedBetterPlayerFormat(JsonObject saved) {
+        if (betterPlayerFormatDirty || (!saved.has("killCounterBetterPlayerFormat")
+                && !saved.has("killCounterChatStyleTab") && !saved.has("killCounterChatStyleNametag"))) return;
+        String mode = readBetterPlayerFormat(saved);
+        if (!mode.equals(killCounterBetterPlayerFormat)) {
+            killCounterBetterPlayerFormat = mode;
+            enforceBetterPlayerFormatCompatibility();
+            KillCounter.markTabCompositionDirty();
         }
     }
 
@@ -5830,6 +5872,28 @@ public class ConfigManager {
     public static void setDeathmatchTimerBossBarThresholdSeconds(int seconds) {
         deathmatchTimerBossBarThresholdSeconds = Math.max(5, Math.min(60, seconds));
         saveConfig();
+    }
+
+    public static int getDeathmatchTimerHudOffsetCenterX() {
+        if (!loaded) {
+            loadConfig();
+        }
+        return deathmatchTimerHudOffsetCenterX;
+    }
+
+    public static int getDeathmatchTimerHudPosY() {
+        if (!loaded) {
+            loadConfig();
+        }
+        return deathmatchTimerHudPosY;
+    }
+
+    public static void setDeathmatchTimerHudPosition(int offsetCenterX, int posY) {
+        if (deathmatchTimerHudOffsetCenterX != offsetCenterX || deathmatchTimerHudPosY != posY) {
+            deathmatchTimerHudOffsetCenterX = offsetCenterX;
+            deathmatchTimerHudPosY = posY;
+            saveConfig();
+        }
     }
 
     public static boolean isSilentSpawnedMobStepsEnabled() {
@@ -7782,6 +7846,26 @@ public class ConfigManager {
 		return gomodMenuMoveEnabled;
 	}
 
+	public static boolean isGomodMenuKeybindEnabled() {
+		if (!loaded) loadConfig();
+		return gomodMenuKeybindEnabled;
+	}
+
+	public static void setGomodMenuKeybindEnabled(boolean enabled) {
+		gomodMenuKeybindEnabled = enabled;
+		saveConfig();
+	}
+
+	public static int getGomodMenuKeyCode(int existingCode) {
+		if (!loaded) loadConfig();
+		return gomodMenuKeyCode == null ? existingCode : gomodMenuKeyCode;
+	}
+
+	public static void setGomodMenuKeyCode(int code) {
+		gomodMenuKeyCode = code;
+		saveConfig();
+	}
+
 	public static boolean isGomodMenuDragLookEnabled() { if (!loaded) loadConfig(); return gomodMenuDragLookEnabled; } public static void setGomodMenuDragLookEnabled(boolean enabled) { gomodMenuDragLookEnabled = enabled; saveConfig(); } public static void setGomodMenuMoveEnabled(boolean enabled) {
 		gomodMenuMoveEnabled = enabled;
 		saveConfig();
@@ -7858,6 +7942,16 @@ public class ConfigManager {
 
 	public static void setBlitzRektHitboxOverlayEnabled(boolean enabled) {
 		blitzRektHitboxOverlayEnabled = enabled;
+		saveConfig();
+	}
+
+	public static boolean isBlitzPregameViewEnabled() {
+		if (!loaded) loadConfig();
+		return blitzPregameViewEnabled;
+	}
+
+	public static void setBlitzPregameViewEnabled(boolean enabled) {
+		blitzPregameViewEnabled = enabled;
 		saveConfig();
 	}
 
@@ -11762,6 +11856,7 @@ public class ConfigManager {
             return false;
         }
         lunarTweaksHiddenCosmeticPlayers.add(name);
+        lunarTweaksHasHiddenCosmeticPlayers = true;
         saveConfigNow();
         return true;
     }
@@ -11775,11 +11870,17 @@ public class ConfigManager {
         for (int i = 0; i < lunarTweaksHiddenCosmeticPlayers.size(); i++) {
             if (lunarTweaksHiddenCosmeticPlayers.get(i).equalsIgnoreCase(name)) {
                 lunarTweaksHiddenCosmeticPlayers.remove(i);
+                lunarTweaksHasHiddenCosmeticPlayers = !lunarTweaksHiddenCosmeticPlayers.isEmpty();
                 saveConfigNow();
                 return true;
             }
         }
         return false;
+    }
+
+    public static boolean hasLunarTweaksHiddenCosmeticPlayers() {
+        if (!loaded) loadConfig();
+        return lunarTweaksHasHiddenCosmeticPlayers;
     }
 
     public static synchronized boolean isLunarTweaksHiddenCosmeticPlayer(String rawName) {
@@ -14840,7 +14941,7 @@ public class ConfigManager {
         }
     }
 
-    private static void persistUserHudDefaultsQuietly() {
+    private static void persistUserHudDefaultsQuietly(JsonObject saved) {
         try {
             File dir = getGomodDataDirectory();
             if (dir != null && !dir.isDirectory()) {
@@ -14849,19 +14950,18 @@ public class ConfigManager {
             File f = getUserDefaultsFile();
             JsonObject root = new JsonObject();
             JsonObject mh = new JsonObject();
-            mh.addProperty("killEffectsPosY", moreHudKillEffectsPosY);
-            mh.addProperty("killEffectsOffsetCenterX", moreHudKillEffectsOffsetCenterX);
-            mh.addProperty("killEffectsScale", moreHudKillEffectsScale);
-            mh.addProperty("killEffectsIconScale", moreHudKillEffectsIconScale);
-            mh.addProperty("killEffectsTimerScale", moreHudKillEffectsTimerScale);
-            mh.addProperty("killEffectsIconNx", moreHudKillEffectsIconNudgeX);
-            mh.addProperty("killEffectsIconNy", moreHudKillEffectsIconNudgeY);
-            mh.addProperty("killEffectsTimerNx", moreHudKillEffectsTimerNudgeX);
-            mh.addProperty("killEffectsTimerNy", moreHudKillEffectsTimerNudgeY);
+            JsonObject savedHud = saved.getAsJsonObject("moreHud");
+            if (savedHud != null) {
+                for (String key : new String[] {"killEffectsPosY", "killEffectsOffsetCenterX", "killEffectsScale",
+                        "killEffectsIconScale", "killEffectsTimerScale", "killEffectsIconNx", "killEffectsIconNy",
+                        "killEffectsTimerNx", "killEffectsTimerNy"}) {
+                    if (savedHud.has(key)) mh.add(key, savedHud.get(key));
+                }
+            }
             root.add("moreHud", mh);
-            root.addProperty("blitzKitTimerHudScale", blitzKitTimerHudScale);
-            root.addProperty("blitzKitTimerHudOffsetCenterX", blitzKitTimerHudOffsetCenterX);
-            root.addProperty("blitzKitTimerHudPosY", blitzKitTimerHudPosY);
+            for (String key : new String[] {"blitzKitTimerHudScale", "blitzKitTimerHudOffsetCenterX", "blitzKitTimerHudPosY"}) {
+                if (saved.has(key)) root.add(key, saved.get(key));
+            }
             try (BufferedWriter w = Files.newBufferedWriter(f.toPath(), StandardCharsets.UTF_8)) {
                 GSON.toJson(root, w);
             }

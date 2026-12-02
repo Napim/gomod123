@@ -48,8 +48,9 @@ public final class NickRealNametagOverlay {
     private static final Set<Integer> renderedStandingEntityIdsThisFrame = new HashSet<Integer>();
     /** Players whose renderer tail ran; the world fallback must not scan/resolve them a second time. */
     private static final Set<Integer> processedStandingEntityIdsThisFrame = new HashSet<Integer>();
-    // Only cache the parsed display name. The resolver and privacy policy still use live data on every draw.
     private static final Map<EntityPlayer, String> visibleNickThisTick = new IdentityHashMap<>();
+    private static final Set<EntityPlayer> unresolvedNamesThisTick =
+            java.util.Collections.newSetFromMap(new IdentityHashMap<EntityPlayer, Boolean>());
 
     static {
         NametagLayerBridge.register(NickRealNametagOverlay::onAfterVanillaPlayerNameplate);
@@ -70,6 +71,7 @@ public final class NickRealNametagOverlay {
 
     static void clearVisibleNicknameCache() {
         visibleNickThisTick.clear();
+        unresolvedNamesThisTick.clear();
     }
 
     /**
@@ -338,6 +340,12 @@ public final class NickRealNametagOverlay {
         if (player == null || SpectatorRelay.isAliveViewer() && SpectatorRelay.isConfirmedSpectator(player)) {
             return null;
         }
+        Minecraft mc = Minecraft.getMinecraft();
+        boolean cacheLookupMiss = mc != null && mc.theWorld != null && player.worldObj == mc.theWorld
+                && mc.isCallingFromMinecraftThread();
+        if (cacheLookupMiss && unresolvedNamesThisTick.contains(player)) {
+            return null;
+        }
         GameProfile profile = player.getGameProfile();
         if (profile == null || profile.getName() == null) {
             return null;
@@ -362,6 +370,8 @@ public final class NickRealNametagOverlay {
             }
         }
         if (real == null) {
+            // Retry on the next client tick. Successful lookups and spectator privacy still use live state.
+            if (cacheLookupMiss) unresolvedNamesThisTick.add(player);
             return null;
         }
         String trimmedReal = real.trim();

@@ -59,7 +59,8 @@ public final class LunarHypixelBlitzStatsBridge {
     private static final Pattern PLACEMENT_LINE = Pattern.compile(
             "^you came in (\\d+)(?:st|nd|rd|th) place!?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern WINNER_LINE = Pattern.compile(
-            "^(?:the\\s+)?winner\\s*(?:is\\s*|was\\s*|[-:\\u2013\\u2014]\\s*)?(.+?)\\s*[.!]?$",
+            "^(?:the\\s+)?winner(?:\\s+(?:is|was)\\s+|\\s*[-:\\u2013\\u2014]\\s*)"
+                    + "(?:\\[[^\\]]+\\]\\s*)*(\\w{1,16})(?:\\s*\\([^()]*\\))?\\s*[.!]?$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern WINNING_TEAM_LINE = Pattern.compile(
             "^winning team\\s*[-:\\u2013\\u2014]\\s*(.+?)\\s*$", Pattern.CASE_INSENSITIVE);
@@ -791,7 +792,7 @@ public final class LunarHypixelBlitzStatsBridge {
                 String winnerName = winner.group(1).trim();
                 if (!"draw".equalsIgnoreCase(winnerName)) {
                     if (localName != null && !localName.isEmpty()) {
-                        result = containsPlayerName(winnerName, localName) ? "WIN" : "LOSS";
+                        result = winnerName.equalsIgnoreCase(localName) ? "WIN" : "LOSS";
                         resultSource = "winner-announcement-chat";
                     }
                 }

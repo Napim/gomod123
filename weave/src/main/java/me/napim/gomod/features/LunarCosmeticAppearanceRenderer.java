@@ -109,10 +109,10 @@ public final class LunarCosmeticAppearanceRenderer {
     private static void beginDeferredDraw(Object draw,Object matrixContext,Object nativeEntry,boolean suppressStackOffset) {
         DrawBinding binding=DRAW_BINDINGS.get(draw);
         if(binding!=null&&Objects.equals(binding.account,LunarFitAppearance.renderAccount())) {
-            LunarFitAppearance.beginCapturedModelContext(binding.modelContext);
+            boolean capturedContext=LunarFitAppearance.beginCapturedModelContextIfNeeded(binding.modelContext);
             Scope before=CURRENT.get();
             try {
-                begin(binding.cosmetic,binding.player,binding.preview);Scope scope=CURRENT.get();scope.deferredModel=true;scope.draw=draw;
+                begin(binding.cosmetic,binding.player,binding.preview);Scope scope=CURRENT.get();scope.deferredModel=true;scope.capturedModelContext=capturedContext;scope.draw=draw;
                 scope.suppressStackOffset=suppressStackOffset;
                 scope.deferredSizeContext=LunarCosmeticSizeRenderer.beginDeferredDrawContext(matrixContext);
                 if (!scope.preview && !"CLOAK".equalsIgnoreCase(scope.category)) {
@@ -134,7 +134,7 @@ public final class LunarCosmeticAppearanceRenderer {
             } catch(Throwable failure) {
                 Scope opened=CURRENT.get();
                 if(opened!=null&&opened!=before&&opened.deferredModel)end();
-                else LunarFitAppearance.endCapturedModelContext();
+                else if(capturedContext)LunarFitAppearance.endCapturedModelContext();
                 throw failure;
             }
         }
@@ -157,36 +157,28 @@ public final class LunarCosmeticAppearanceRenderer {
     @SuppressWarnings("unchecked")
     public static Consumer<?> wrapMultiSameTypeHatConsumer(Object collection,Consumer<?> consumer,Object player) {
         boolean enabled=ConfigManager.isLunarTweaksAllowMultipleSameTypeCosmetics();
-        if (!enabled && !LunarConnectionDiagnostics.isEnabled()) return consumer;
+        boolean diagnostics=LunarConnectionDiagnostics.isEnabled();
+        if (!enabled && !diagnostics) return consumer;
         boolean renderingName=LunarCosmeticRenderContext.isRenderingName();
         if(collection==null||consumer==null||!enabled||renderingName) {
-            String reason=collection==null?"missing_collection":consumer==null?"missing_consumer":!enabled?"disabled":"name_render";
-            String collectionName=collection==null?"null":collection.getClass().getName();
-            LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
-                    collectionName+":"+reason,"result=skipped reason="+reason+" enabled="+enabled
-                            +" renderingName="+renderingName);
+            if (diagnostics) {
+                String reason=collection==null?"missing_collection":consumer==null?"missing_consumer":!enabled?"disabled":"name_render";
+                String collectionName=collection==null?"null":collection.getClass().getName();
+                LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
+                        collectionName+":"+reason,"result=skipped reason="+reason+" enabled="+enabled
+                                +" renderingName="+renderingName);
+            }
             return consumer;
         }
         if(player==null) {
-            LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
-                    collection.getClass().getName()+":missing-renderer-player",
-                    "result=skipped reason=missing_renderer_player_argument");
-            return consumer;
-        }
-        boolean displayPlayer=isDisplayPlayer(player);
-        Class<?> entryType=consumerEntryType(collection);
-        if(entryType==null) {
-            LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
-                    collection.getClass().getName(),"result=skipped reason=consumer_entry_type_unavailable");
+            if (diagnostics) {
+                LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
+                        collection.getClass().getName()+":missing-renderer-player",
+                        "result=skipped reason=missing_renderer_player_argument");
+            }
             return consumer;
         }
         try {
-            UUID owner=null;
-            try {
-                Object nativeOwner=OWNER.get(player.getClass()).invoke(player);
-                if(nativeOwner instanceof UUID)owner=(UUID)nativeOwner;
-            } catch(Exception unavailableOwner) { }
-            if(owner==null&&displayPlayer)owner=localPlayerId();
             Object wornPlayer=player;
             String wornSource="renderer_player_local";
             Object raw;
@@ -194,31 +186,59 @@ public final class LunarCosmeticAppearanceRenderer {
             catch(Exception unavailableWornList) {
                 EntityPlayer renderContext=LunarCosmeticRenderContext.currentPlayer();
                 if(renderContext==null) {
-                    LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
-                            collection.getClass().getName()+":worn_list_unavailable:"+player.getClass().getName(),
-                            "result=skipped reason=worn_list_unavailable playerClass="+player.getClass().getName()
-                                    +" source="+wornSource+" exception="+unavailableWornList.getClass().getSimpleName());
+                    if (diagnostics) {
+                        LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
+                                collection.getClass().getName()+":worn_list_unavailable:"+player.getClass().getName(),
+                                "result=skipped reason=worn_list_unavailable playerClass="+player.getClass().getName()
+                                        +" source="+wornSource+" exception="+unavailableWornList.getClass().getSimpleName());
+                    }
                     return consumer;
                 }
                 wornPlayer=renderContext;raw=WORN.get(wornPlayer.getClass()).invoke(wornPlayer);
-                if(owner==null)owner=renderContext.getUniqueID();
-                displayPlayer=isDisplayPlayer(wornPlayer);wornSource="render_context_fallback";
+                wornSource="render_context_fallback";
             }
             if(!(raw instanceof List)) {
-                String rawClass=raw==null?"null":raw.getClass().getName();
-                LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
-                        collection.getClass().getName()+":worn_list_not_list:"+rawClass,
-                        "result=skipped reason=worn_list_not_list source="+wornSource
-                                +" listClass="+rawClass);
+                if (diagnostics) {
+                    String rawClass=raw==null?"null":raw.getClass().getName();
+                    LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
+                            collection.getClass().getName()+":worn_list_not_list:"+rawClass,
+                            "result=skipped reason=worn_list_not_list source="+wornSource
+                                    +" listClass="+rawClass);
+                }
                 return consumer;
             }
             List<?> worn=(List<?>)raw;
             if(worn.size()<2||worn.size()>256) {
-                LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
-                        collection.getClass().getName()+":worn_list_size:"+displayPlayer+":"+worn.size(),
-                        "result=skipped reason=worn_list_size count="+worn.size()+" display="+displayPlayer
-                                +" source="+wornSource+" playerClass="+wornPlayer.getClass().getName());
+                if (diagnostics) {
+                    boolean displayPlayer=isDisplayPlayer(wornPlayer);
+                    LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
+                            collection.getClass().getName()+":worn_list_size:"+displayPlayer+":"+worn.size(),
+                            "result=skipped reason=worn_list_size count="+worn.size()+" display="+displayPlayer
+                                    +" source="+wornSource+" playerClass="+wornPlayer.getClass().getName());
+                }
                 return consumer;
+            }
+            if (!hasAnyWearableSlotOverflow(worn)) {
+                return consumer;
+            }
+            boolean displayPlayer=isDisplayPlayer(player);
+            Class<?> entryType=consumerEntryType(collection);
+            if(entryType==null) {
+                if (diagnostics) {
+                    LunarConnectionDiagnostics.recordOnce("cosmetics.multi_same_type.render_extra_probe",
+                            collection.getClass().getName(),"result=skipped reason=consumer_entry_type_unavailable");
+                }
+                return consumer;
+            }
+            UUID owner=null;
+            try {
+                Object nativeOwner=OWNER.get(player.getClass()).invoke(player);
+                if(nativeOwner instanceof UUID)owner=(UUID)nativeOwner;
+            } catch(Exception unavailableOwner) { }
+            if(owner==null&&displayPlayer)owner=localPlayerId();
+            if(wornPlayer!=player) {
+                if(owner==null&&wornPlayer instanceof EntityPlayer)owner=((EntityPlayer)wornPlayer).getUniqueID();
+                displayPlayer=isDisplayPlayer(wornPlayer);
             }
             Optional<Method> profileGetter = COSMETIC_PROFILE_GETTERS.get(player.getClass());
             if (!profileGetter.isPresent()) return consumer;
@@ -364,8 +384,54 @@ public final class LunarCosmeticAppearanceRenderer {
         return CONSUMER_ENTRY_TYPES.get(collection.getClass()).orElse(null);
     }
 
+    private static boolean hasAnyWearableSlotOverflow(List<?> worn) {
+        int size = worn.size();
+        for (int i = 0; i < size; i++) {
+            Object candidate = worn.get(i);
+            if (candidate == null) continue;
+            try {
+                String slot = wearableSlotKey(LunarCosmeticRuntime.category(candidate));
+                if (slot == null) continue;
+                long id = LunarCosmeticRuntime.id(candidate);
+                if (id <= 0L) continue;
+                int capacity = wearableSlotCapacity(slot);
+                int distinctInSlot = 1;
+                for (int j = 0; j < i; j++) {
+                    Object prev = worn.get(j);
+                    if (prev == null) continue;
+                    try {
+                        String prevSlot = wearableSlotKey(LunarCosmeticRuntime.category(prev));
+                        if (!slot.equals(prevSlot)) continue;
+                        long prevId = LunarCosmeticRuntime.id(prev);
+                        if (prevId <= 0L) continue;
+                        if (prevId == id) {
+                            distinctInSlot = 0;
+                            break;
+                        }
+                        distinctInSlot++;
+                    } catch (ThreadDeath fatal) { throw fatal; }
+                    catch (VirtualMachineError fatal) { throw fatal; }
+                    catch (Throwable ignored) { }
+                }
+                if (distinctInSlot > capacity) return true;
+            } catch (ThreadDeath fatal) { throw fatal; }
+            catch (VirtualMachineError fatal) { throw fatal; }
+            catch (Throwable ignored) { }
+        }
+        return false;
+    }
+
     static String wearableSlotKey(String category) {
         if(category==null||category.isEmpty())return null;
+        if("CLOAK".equals(category)||"COMPANION".equals(category)||"DEV_COSMETICS".equals(category)
+                ||"ITEM".equals(category)||"SWORD".equals(category)||"PICKAXE".equals(category)
+                ||"AXE".equals(category)||"SHOVEL".equals(category)||"HOE".equals(category)
+                ||"HAND".equals(category)||"EMOTE".equals(category)||"SPRAY".equals(category)
+                ||"BADGE".equals(category))return null;
+        if("HAT".equals(category)||"PET".equals(category)||"WINGS".equals(category)
+                ||"BODYWEAR".equals(category)||"MASK".equals(category)||"BANDANNA".equals(category))return category;
+        if("HEADWEAR".equals(category))return "HAT";
+        if("BODYWEAR_UI".equals(category))return "BODYWEAR";
         String upper=category.toUpperCase(Locale.ROOT);
         if("CLOAK".equals(upper)||"COMPANION".equals(upper)||"DEV_COSMETICS".equals(upper)
                 ||"ITEM".equals(upper)||"SWORD".equals(upper)||"PICKAXE".equals(upper)
@@ -499,7 +565,7 @@ public final class LunarCosmeticAppearanceRenderer {
         try { expectedId=LunarCosmeticRuntime.id(cosmetic); }
         catch(Throwable unavailable) { return false; }
         Object modelContext=LunarFitAppearance.captureModelContext();
-        LunarFitAppearance.beginCapturedModelContext(modelContext);
+        boolean capturedContext=LunarFitAppearance.beginCapturedModelContextIfNeeded(modelContext);
         Scope before=CURRENT.get();
         try {
             begin(cosmetic,player);
@@ -508,12 +574,13 @@ public final class LunarCosmeticAppearanceRenderer {
                 LunarConnectionDiagnostics.recordOnce("cosmetics.appearance.deferred_entry_probe",
                         expectedId+":scope_mismatch","id="+expectedId+" category=HAT result=scope_mismatch"
                                 +" resolvedId="+(scope==null?0:scope.id));
-                if(scope!=null&&scope!=before) { scope.deferredModel=true;end(); }
-                else LunarFitAppearance.endCapturedModelContext();
+                if(scope!=null&&scope!=before) { scope.deferredModel=true;scope.capturedModelContext=capturedContext;end(); }
+                else if(capturedContext)LunarFitAppearance.endCapturedModelContext();
                 return false;
             }
             scope.suppressStackOffset=suppressStackOffset;
             scope.deferredModel=true;
+            scope.capturedModelContext=capturedContext;
             scope.deferredSizeContext=LunarCosmeticSizeRenderer.beginDeferredDrawContext(matrixContext);
             if (!scope.preview) {
                 String hostOpacityPhase=SelfOpacity.renderPhaseForDiagnostics();
@@ -535,8 +602,8 @@ public final class LunarCosmeticAppearanceRenderer {
             return true;
         } catch(Throwable failure) {
             Scope opened=CURRENT.get();
-            if(opened!=null&&opened!=before) { opened.deferredModel=true;try{end();}catch(Throwable ignored){ } }
-            else LunarFitAppearance.endCapturedModelContext();
+            if(opened!=null&&opened!=before) { opened.deferredModel=true;opened.capturedModelContext=capturedContext;try{end();}catch(Throwable ignored){ } }
+            else if(capturedContext)LunarFitAppearance.endCapturedModelContext();
             LunarConnectionDiagnostics.recordOnce("cosmetics.appearance.deferred_entry_fallback_failed",
                     expectedId+":"+failure.getClass().getName(),
                     "id="+expectedId+" exception="+failure.getClass().getSimpleName());
@@ -834,6 +901,7 @@ public final class LunarCosmeticAppearanceRenderer {
         int active = GL13.GL_TEXTURE0;
         boolean selected = false;
         try {
+            if (recordingDisplayList()) return;
             active = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
             selectTextureUnit(GL13.GL_TEXTURE0);
             selected = true;
@@ -861,6 +929,7 @@ public final class LunarCosmeticAppearanceRenderer {
     private static void bindSelectedCosmeticTexture(Object cosmetic,UUID owner,long id,String category) {
         int active=GL13.GL_TEXTURE0;boolean selected=false;
         try {
+            if (recordingDisplayList()) return;
             Scope scope=CURRENT.get();
             Minecraft mc=Minecraft.getMinecraft();if(mc==null||mc.getTextureManager()==null)return;
             ITextureObject texture=resolveCosmeticTexture(mc,scope,cosmetic,owner,scope!=null?scope.draw:null);
@@ -917,11 +986,14 @@ public final class LunarCosmeticAppearanceRenderer {
         LunarPetOpacityPass.restoreDraw();
         int active=0; boolean selected=false;
         try {
-            if(scope.touched||!scope.alternateBindings.isEmpty()) {
+            boolean restoreTextures = scope.touched || (scope.alternateBindings != null && !scope.alternateBindings.isEmpty());
+            if (restoreTextures && !recordingDisplayList()) {
                 active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);selected=true;
-                for(Map.Entry<Integer,Integer> entry:scope.alternateBindings.entrySet()) {
-                    selectTextureUnit(entry.getKey());
-                    if(GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)==scope.filtered)bindExact(entry.getValue());
+                if(scope.alternateBindings!=null) {
+                    for(Map.Entry<Integer,Integer> entry:scope.alternateBindings.entrySet()) {
+                        selectTextureUnit(entry.getKey());
+                        if(GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)==scope.filtered)bindExact(entry.getValue());
+                    }
                 }
                 if(scope.touched) {
                     selectTextureUnit(GL13.GL_TEXTURE0);
@@ -939,7 +1011,7 @@ public final class LunarCosmeticAppearanceRenderer {
             if(scope.previewLighting!=null)scope.previewLighting.close();
             if(scope.deferredSizeContext)try{LunarCosmeticSizeRenderer.end();}catch(Throwable ignored){ }
             LunarCosmeticSizeRenderer.endAppearanceScope();
-            if(scope.deferredModel)LunarFitAppearance.endCapturedModelContext();
+            if(scope.capturedModelContext)LunarFitAppearance.endCapturedModelContext();
             if (scope.parent == null) CURRENT.remove(); else CURRENT.set(scope.parent);
         }
     }
@@ -974,33 +1046,35 @@ public final class LunarCosmeticAppearanceRenderer {
                             +" fitId="+fitContext+" customized="+!scope.values.isDefault()+" hue="+scope.values.hue
                             +" saturation="+scope.values.saturation+" brightness="+scope.values.brightness+" scale="+scope.values.scale+" effectiveStackOffsetY="+sameTypeHatOffsetYForDraw());
         if(scope.previewLighting!=null)try{scope.previewLighting.apply();}catch(Throwable noContext){ }
-        if(scope.values.colorsDefault()){
-            beginScopedMeshDraw(scope, worldRenderer);
-            return;
-        }
+        if (!scope.values.colorsDefault()) prepareModelTexture(scope, fitContext);
+        beginScopedMeshDraw(scope, worldRenderer);
+    }
+
+    private static void prepareModelTexture(Scope scope, UUID fitContext) {
         int active=0;boolean selected=false;
         try {
+            if (recordingDisplayList()) return;
             active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);selectTextureUnit(GL13.GL_TEXTURE0);selected=true;
             afterTextureBind();
-                if(LunarConnectionDiagnostics.isEnabled()&&scope.filtered>0
+            if(LunarConnectionDiagnostics.isEnabled()&&scope.filtered>0
                     &&REPORTED_SCOPES.add("draw:"+scope.owner+":"+fitContext+":"+scope.id+":"+scope.values.hue
                             +":"+scope.values.saturation+":"+scope.values.brightness+":"+scope.values.scale))
-                {
-                    int unit0=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D),unit1=-1;
-                    selectTextureUnit(GL13.GL_TEXTURE1);unit1=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-                    selectTextureUnit(GL13.GL_TEXTURE0);
-                    LunarConnectionDiagnostics.recordOnce("cosmetics.appearance.final_draw",fitContext+":"+scope.id+":"
-                                    +scope.values.hue+":"+scope.values.saturation+":"+scope.values.brightness+":"+scope.values.scale,
-                            "id="+scope.id+" category="+scope.category+" fitId="+fitContext
-                                    +" copyBound="+(unit0==scope.filtered)+" unit0="+unit0+" unit1="+unit1
-                                    +" source="+scope.original+" copy="+scope.filtered
-                                    +" hue="+scope.values.hue+" saturation="+scope.values.saturation
-                                    +" brightness="+scope.values.brightness+" scale="+scope.values.scale
-                                    +" alternateUnits="+scope.alternateBindings.keySet());
-                }
+            {
+                int unit0=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                selectTextureUnit(GL13.GL_TEXTURE1);
+                int unit1=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                selectTextureUnit(GL13.GL_TEXTURE0);
+                LunarConnectionDiagnostics.recordOnce("cosmetics.appearance.final_draw",fitContext+":"+scope.id+":"
+                                +scope.values.hue+":"+scope.values.saturation+":"+scope.values.brightness+":"+scope.values.scale,
+                        "id="+scope.id+" category="+scope.category+" fitId="+fitContext
+                                +" copyBound="+(unit0==scope.filtered)+" unit0="+unit0+" unit1="+unit1
+                                +" source="+scope.original+" copy="+scope.filtered
+                                +" hue="+scope.values.hue+" saturation="+scope.values.saturation
+                                +" brightness="+scope.values.brightness+" scale="+scope.values.scale
+                                +" alternateUnits="+(scope.alternateBindings==null?Collections.emptySet():scope.alternateBindings.keySet()));
+            }
         } catch(Throwable ignored){ }
         finally{if(selected)try{selectTextureUnit(active);}catch(Throwable ignored){ }}
-        beginScopedMeshDraw(scope, worldRenderer);
     }
 
     private static void beginScopedMeshDraw(Scope scope, Object mesh) {
@@ -1088,6 +1162,8 @@ public final class LunarCosmeticAppearanceRenderer {
             }
         }
         if (player == null) return false;
+        int scanState = LunarCosmeticRenderContext.cachedImplicitCosmeticScanState();
+        if (scanState < 0) return false;
         List<?> worn = LunarCosmeticRenderContext.cachedWornCosmetics();
         if (worn == null) {
             worn = Collections.emptyList();
@@ -1097,8 +1173,20 @@ public final class LunarCosmeticAppearanceRenderer {
             } catch (Throwable unavailable) { }
             LunarCosmeticRenderContext.cacheWornCosmetics(worn);
         }
-        if (worn.isEmpty()) return false;
+        if (worn.isEmpty()) {
+            if (scanState == 0) LunarCosmeticRenderContext.cacheImplicitCosmeticScanState(false);
+            return false;
+        }
         Minecraft mc = Minecraft.getMinecraft();
+        if (scanState == 0) {
+            boolean needed = GomodCosmeticAppearance.mayHaveCustomAppearance(player.getUniqueID())
+                    || (SelfOpacity.isActive() && mc != null && player == mc.thePlayer)
+                    || (VisibleSpecs.isRuntimeActiveForRender() && VisibleSpecs.shouldApplyToEntityForRender(player))
+                    || (ConfigManager.isLunarTweaksAllowMultipleSameTypeCosmetics() && hasMultipleWornHats(worn))
+                    || isDisplayPlayer(player);
+            LunarCosmeticRenderContext.cacheImplicitCosmeticScanState(needed);
+            if (!needed) return false;
+        }
         if (mc == null || mc.getTextureManager() == null) return false;
         // A fixed-function background/outline can retain a cosmetic texture binding while texturing is off.
         // That binding does not establish ownership of the untextured geometry.
@@ -1188,6 +1276,22 @@ public final class LunarCosmeticAppearanceRenderer {
         }
     }
 
+    private static boolean hasMultipleWornHats(List<?> worn) {
+        long firstHatId = 0L;
+        for (int i = 0, size = worn.size(); i < size; i++) {
+            Object candidate = worn.get(i);
+            if (candidate == null) continue;
+            try {
+                if (!"HAT".equals(wearableSlotKey(LunarCosmeticRuntime.category(candidate)))) continue;
+                long id = LunarCosmeticRuntime.id(candidate);
+                if (id <= 0L) continue;
+                if (firstHatId == 0L) firstHatId = id;
+                else if (firstHatId != id) return true;
+            } catch (Throwable ignored) { }
+        }
+        return false;
+    }
+
     /** Slightly lift later same-type hats so Lunar's retained meshes do not completely cover each other. */
     private static double sameTypeHatOffsetY(Object player,UUID playerId,long id,String category) {
         if(player==null||id<=0||!"HAT".equalsIgnoreCase(category)
@@ -1232,6 +1336,11 @@ public final class LunarCosmeticAppearanceRenderer {
     private static void selectTextureUnit(int unit) {
         GlStateManager.setActiveTexture(unit);GL13.glActiveTexture(unit);
     }
+    // The filter draws a full-viewport quad into a temporary FBO. Recording its GL commands
+    // into a model list would replay that quad against the HUD or Locker framebuffer.
+    static boolean recordingDisplayList() {
+        return GL11.glGetInteger(GL11.GL_LIST_INDEX) != 0;
+    }
     private static void refreshDraft(Scope scope) {
         if(scope==null||scope.id<=0)return;
         long revision=GomodCosmeticAppearance.previewRevision(scope.owner,scope.id);
@@ -1249,36 +1358,52 @@ public final class LunarCosmeticAppearanceRenderer {
         finally { FILTERING.set(filtering); }
     }
 
+    private static boolean hasFilteredScope(Scope scope) {
+        for (Scope current = scope; current != null; current = current.parent) {
+            if (current.filtered > 0 || !current.values.colorsDefault()) return true;
+        }
+        return false;
+    }
+
     /** Runs after the native manager has bound the current animation frame, including its emissive pass. */
-    public static void afterMinecraftTextureBind(int requested){
-        if(Boolean.TRUE.equals(FILTERING.get())||LunarCosmeticRenderContext.isRenderingName())return;Scope scope=CURRENT.get();if(scope==null||isUneditedPet(scope))return;
-        try{if(GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE)==GL13.GL_TEXTURE0){int bound=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            if(bound!=requested&&!(bound==scope.filtered&&scope.original==requested))GL11.glBindTexture(GL11.GL_TEXTURE_2D,requested);
-        }}catch(Throwable unavailable){}
-        afterTextureBind();
+    public static void afterMinecraftTextureBind(int requested) {
+        afterTextureBind(requested);
     }
     public static void afterTextureBind() {
+        afterTextureBind(-1);
+    }
+    private static void afterTextureBind(int requested) {
         if (Boolean.TRUE.equals(FILTERING.get())||LunarCosmeticRenderContext.isRenderingName()) return;
         Scope scope=CURRENT.get();if(scope==null||isUneditedPet(scope))return;
-        // A native raw bind also has to update Minecraft's cache for neutral cosmetics.
-        // Otherwise its next bind(A) can be skipped while the GPU is still sampling B.
+        boolean neutral = scope.values.colorsDefault();
+        boolean plain = neutral && !hasFilteredScope(scope);
+        if (plain && scope.id <= 0) return;
+        // Lunar can bind the skin, cloak or UI texture directly. A subsequent cached Minecraft
+        // bind must still select its requested texture, including for a completely unedited cape.
         FILTERING.set(Boolean.TRUE);
         try {
+            if (recordingDisplayList()) return;
             int active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+            int bound=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+            boolean usingFilteredCopy = scope.filtered > 0 && bound == scope.filtered && scope.original == requested;
+            if (requested >= 0 && active == GL13.GL_TEXTURE0 && bound != requested && !usingFilteredCopy) {
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, requested);
+                bound = requested;
+            }
             GlStateManager.setActiveTexture(active);
-            GlStateManager.bindTexture(GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D));
-        } catch(Throwable unavailable) { }
+            GlStateManager.bindTexture(bound);
+        } catch(Throwable unavailable) { return; }
         finally { FILTERING.set(Boolean.FALSE); }
-        if(isNestedUnderPet(scope))return;
-        if (scope.values.colorsDefault()
-                || (!scope.values.colorsDefault() && System.currentTimeMillis() < retryAt)) return;
+        if (plain || isNestedUnderPet(scope) || (!neutral && System.currentTimeMillis() < retryAt)) return;
         int source = 0;
         FILTERING.set(Boolean.TRUE);
         try {
             int activeTexture=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
             if (activeTexture != GL13.GL_TEXTURE0) {
+                if (neutral) return;
                 int bound=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
                 if(scope.original>0&&scope.filtered>0&&bound==scope.original) {
+                    if(scope.alternateBindings==null)scope.alternateBindings=new LinkedHashMap<>();
                     scope.alternateBindings.put(activeTexture,bound);bindExact(scope.filtered);
                     LunarConnectionDiagnostics.recordOnce("cosmetics.appearance.texture_filtered_unit",
                             scope.id+":"+activeTexture,"id="+scope.id+" category="+scope.category
@@ -1296,7 +1421,7 @@ public final class LunarCosmeticAppearanceRenderer {
             int bound=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
             source = SOURCE_TEXTURES.getOrDefault(bound,bound);
             if (source <= 0) return;
-            if(!scope.values.colorsDefault()&&scope.id>0&&scope.cosmetic!=null) {
+            if(!neutral&&scope.id>0&&scope.cosmetic!=null) {
                 int expected=expectedCosmeticTexture(scope);
                 if(expected<=0||source!=expected) {
                     LunarConnectionDiagnostics.recordOnce("cosmetics.appearance.texture_skip",
@@ -1308,7 +1433,7 @@ public final class LunarCosmeticAppearanceRenderer {
                 }
                 scope.expectedSource=expected;
             }
-            if(scope.values.colorsDefault()) {
+            if(neutral) {
                 if(bound!=source){bindExact(source);scope.original=source;scope.lastBound=source;scope.touched=true;}
                 return;
             }
@@ -1511,15 +1636,21 @@ public final class LunarCosmeticAppearanceRenderer {
         Object cosmetic,player,draw; ResourceLocation expectedResource; int expectedSource; double sameTypeHatOffsetY;
         ITextureObject expectedTexture;
         GomodCosmeticAppearance.Values values; long previewRevision;
-        final Map<Integer,Integer> alternateBindings=new LinkedHashMap<>();
-        int original,filtered,lastBound,resume=-1;boolean touched,deferredModel,deferredSizeContext,externalOpacityScope,suppressStackOffset;
+        Map<Integer,Integer> alternateBindings;
+        int original,filtered,lastBound,resume=-1;boolean touched,deferredModel,capturedModelContext,deferredSizeContext,externalOpacityScope,suppressStackOffset;
         boolean preview;
         LunarClothPreviewLighting previewLighting;
         Scope(Scope parent,UUID owner,long id,String category,GomodCosmeticAppearance.Values values,long previewRevision) {
             this.parent=parent;this.owner=owner;this.id=id;this.category=category;this.values=values;this.previewRevision=previewRevision;
             if(parent!=null&&parent.filtered>0) {
                 int active=0;boolean selected=false;
-                try{active=GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);selectTextureUnit(GL13.GL_TEXTURE0);selected=true;resume=GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);}
+                try {
+                    if (recordingDisplayList()) return;
+                    active = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+                    selectTextureUnit(GL13.GL_TEXTURE0);
+                    selected = true;
+                    resume = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                }
                 catch(Throwable ignored){ }
                 finally{if(selected)try{selectTextureUnit(active);}catch(Throwable ignored){ }}
             }

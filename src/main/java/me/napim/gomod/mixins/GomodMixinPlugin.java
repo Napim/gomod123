@@ -1,5 +1,6 @@
 package me.napim.gomod.mixins;
 
+import me.napim.gomod.GomodReleaseBuild;
 import me.napim.gomod.features.LunarConnectionDiagnostics;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
@@ -22,6 +23,14 @@ public class GomodMixinPlugin implements IMixinConfigPlugin {
 
     private static final String PATCHER_ENTITY_RENDERING =
             "club.sk1er.patcher.util.world.render.entity.EntityRendering";
+    private static final String GL11_BLEND_MIXIN =
+            "me.napim.gomod.mixins.Gl11GlBlendFuncMixin";
+    private static final String GL14_BLEND_MIXIN =
+            "me.napim.gomod.mixins.Gl14GlBlendFuncSeparateMixin";
+    private static final String GL_STATE_MANAGER_LWJGL3_BLEND_FALLBACK_MIXIN =
+            "me.napim.gomod.mixins.GlStateManagerLwjgl3BlendFallbackMixin";
+    private static volatile Boolean lwjgl3Runtime;
+    private static volatile Boolean fabricRuntime;
     private static final String LUNAR_COMPANION_RENDERER_22243 =
             "com.moonsworth.lunar.client.CRICRCRHRRICCICRHICIIIOHRIRHRH."
                     + "HHICICROOCIIROOHOORRCIHOICHOIH.OCCRIICCOCOIORRORHIRHCHCOHHHHC";
@@ -120,6 +129,11 @@ public class GomodMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (GomodReleaseBuild.PUBLIC_RELEASE
+                && ("me.napim.gomod.mixins.BlitzPregameViewEntityRendererMixin".equals(mixinClassName)
+                    || "me.napim.gomod.mixins.BlitzPregameViewRenderGlobalMixin".equals(mixinClassName))) {
+            return false;
+        }
         if (LUNAR_HAND_CALLBACK_MIXIN.equals(mixinClassName)) {
             LunarConnectionDiagnostics.recordOnceAfterStart(
                     "disguise.lunar_hand_callback_mixin_selected", targetClassName,
@@ -128,7 +142,7 @@ public class GomodMixinPlugin implements IMixinConfigPlugin {
         // The same mixin list is used by Forge and native Weave. Forge-only targets are
         // intentionally absent on Lunar Client and must be skipped before Mixin resolves them.
         if (targetClassName != null && targetClassName.startsWith("net.minecraftforge.")) {
-            return isClassPresent(targetClassName);
+            return !isFabricRuntime() && isClassPresent(targetClassName);
         }
         if ("me.napim.gomod.mixins.LunarCustomSprayCatalogMixin".equals(mixinClassName)
                 || "me.napim.gomod.mixins.LunarCustomSprayEntryMixin".equals(mixinClassName)) {
@@ -185,6 +199,12 @@ public class GomodMixinPlugin implements IMixinConfigPlugin {
         }
         if ("me.napim.gomod.mixins.PatcherEntityRenderingCompatMixin".equals(mixinClassName)) {
             return isClassPresent(PATCHER_ENTITY_RENDERING);
+        }
+        if (GL11_BLEND_MIXIN.equals(mixinClassName) || GL14_BLEND_MIXIN.equals(mixinClassName)) {
+            return !isLwjgl3Runtime();
+        }
+        if (GL_STATE_MANAGER_LWJGL3_BLEND_FALLBACK_MIXIN.equals(mixinClassName)) {
+            return isLwjgl3Runtime();
         }
         return true;
     }
@@ -617,6 +637,27 @@ public class GomodMixinPlugin implements IMixinConfigPlugin {
             next = next.getNext();
         }
         return next;
+    }
+
+    private static boolean isFabricRuntime() {
+        Boolean cached = fabricRuntime;
+        if (cached != null) {
+            return cached;
+        }
+        boolean detected = isClassPresent("net.fabricmc.loader.api.FabricLoader");
+        fabricRuntime = detected;
+        return detected;
+    }
+
+    private static boolean isLwjgl3Runtime() {
+        Boolean cached = lwjgl3Runtime;
+        if (cached != null) {
+            return cached;
+        }
+        boolean detected = isClassPresent("org.lwjgl.opengl.GL11C")
+                || isClassPresent("org.lwjgl.system.NativeType");
+        lwjgl3Runtime = detected;
+        return detected;
     }
 
     private static boolean isClassPresent(String name) {

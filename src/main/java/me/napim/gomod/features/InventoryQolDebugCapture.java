@@ -176,7 +176,7 @@ public final class InventoryQolDebugCapture {
     /** Actual GL values are only queried while a capture is armed. */
     public static String glState() {
         try {
-            COLOR_BUFFER.clear();
+            ((java.nio.Buffer) COLOR_BUFFER).clear();
             GL11.glGetFloat(GL11.GL_CURRENT_COLOR, COLOR_BUFFER);
             float red = COLOR_BUFFER.get(0);
             float green = COLOR_BUFFER.get(1);
@@ -214,7 +214,7 @@ public final class InventoryQolDebugCapture {
                         (x + points[i][0]) * scale + scale / 2));
                 int py = Math.max(0, Math.min(mc.displayHeight - 1,
                         mc.displayHeight - 1 - (y + points[i][1]) * scale - scale / 2));
-                PIXEL_BUFFER.clear();
+                ((java.nio.Buffer) PIXEL_BUFFER).clear();
                 GL11.glReadPixels(px, py, 1, 1, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, PIXEL_BUFFER);
                 if (i > 0) out.append(';');
                 out.append('p').append(i).append('@').append(px).append(',').append(py).append('=')

@@ -36,6 +36,10 @@ public final class SidebarKeScoreboardMutator {
         return applied != null;
     }
 
+    static boolean isSidebarRowMutationActive(ScoreObjective objective) {
+        return applied != null && applied.objective == objective;
+    }
+
     /**
      * Immediately undo client scoreboard mutation for the KE row. Weave tick/overlay events may not run on Forge;
      * call this when the user disables sidebar KE in settings so the line disappears at once.

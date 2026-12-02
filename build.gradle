@@ -14,7 +14,7 @@ apply plugin: "net.minecraftforge.gradle.forge"
 apply plugin: "org.spongepowered.mixin"
 
 def gomodVersionPropsFile = file("src/main/resources/gomod.version.properties")
-def gomodVersion = "1.0.1"
+def gomodVersion = "1.0.2"
 if (gomodVersionPropsFile.exists()) {
     def gomodVersionProps = new Properties()
     gomodVersionPropsFile.withInputStream { gomodVersionProps.load(it) }
@@ -183,6 +183,9 @@ def releaseJavaSources = files(
 compileJava {
     dependsOn generateGomodReleaseBuild
     setSource(releaseJavaSources)
+    if (JavaVersion.current().isJava9Compatible()) {
+        options.compilerArgs += ["--release", "8"]
+    }
     options.encoding = "UTF-8"
 }
 

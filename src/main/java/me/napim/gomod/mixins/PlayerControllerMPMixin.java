@@ -2,6 +2,8 @@ package me.napim.gomod.mixins;
 
 import me.napim.gomod.features.DisguiseBlitzKitSelectorOverride;
 import me.napim.gomod.features.BlitzPregamePlayerToggle;
+import me.napim.gomod.features.BlitzPregameView;
+import me.napim.gomod.features.ChestRouteReplayHotbar;
 import me.napim.gomod.features.FakeBreak;
 import me.napim.gomod.features.PlayersPlayMode;
 import me.napim.gomod.features.RoleplayMode;
@@ -37,7 +39,9 @@ public class PlayerControllerMPMixin {
             at = @At("HEAD"), cancellable = true, require = 0)
     private void gomod$pregameDyeOverEntity(EntityPlayer playerIn, Entity targetEntity,
             CallbackInfoReturnable<Boolean> cir) {
-        if (BlitzPregamePlayerToggle.tryHandleRightClick(Minecraft.getMinecraft())) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (BlitzPregamePlayerToggle.tryHandleRightClick(mc)
+                || ChestRouteReplayHotbar.tryHandleRightClick(mc)) {
             cir.setReturnValue(true);
         }
     }
@@ -46,7 +50,9 @@ public class PlayerControllerMPMixin {
             at = @At("HEAD"), cancellable = true, require = 0)
     private void gomod$pregameDyeOverEntityHitVec(EntityPlayer playerIn, Entity targetEntity,
             MovingObjectPosition hit, CallbackInfoReturnable<Boolean> cir) {
-        if (BlitzPregamePlayerToggle.tryHandleRightClick(Minecraft.getMinecraft())) {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (BlitzPregamePlayerToggle.tryHandleRightClick(mc)
+                || ChestRouteReplayHotbar.tryHandleRightClick(mc)) {
             cir.setReturnValue(true);
         }
     }
@@ -57,7 +63,9 @@ public class PlayerControllerMPMixin {
      */
     @Inject(method = "onPlayerDamageBlock", at = @At("HEAD"), cancellable = true)
     private void gomod$onBlockClicked(BlockPos pos, EnumFacing side, CallbackInfoReturnable<Boolean> cir) {
-        if (RoleplayMode.isEnabled() || PlayersPlayMode.isEnabled()) {
+        if (RoleplayMode.isEnabled() || PlayersPlayMode.isEnabled()
+                || BlitzPregameView.isEditModeActive()
+                || ChestRouteReplayHotbar.isHoldingReplayItem(Minecraft.getMinecraft())) {
             cir.setReturnValue(false);
             return;
         }
@@ -147,7 +155,9 @@ public class PlayerControllerMPMixin {
             return;
         }
         if (BlitzPregamePlayerToggle.tryHandleContainerClick(
-                Minecraft.getMinecraft(), slotId, mouseButtonClicked, mode)) {
+                Minecraft.getMinecraft(), slotId, mouseButtonClicked, mode)
+                || ChestRouteReplayHotbar.tryHandleContainerClick(
+                        Minecraft.getMinecraft(), slotId, mouseButtonClicked, mode)) {
             cir.setReturnValue(null);
             return;
         }

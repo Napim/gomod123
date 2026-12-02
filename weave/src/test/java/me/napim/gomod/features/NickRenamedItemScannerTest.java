@@ -1,5 +1,6 @@
 package me.napim.gomod.features;
 
+import com.google.gson.JsonObject;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
@@ -11,7 +12,10 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -181,7 +185,7 @@ public final class NickRenamedItemScannerTest {
                 "\u00a7bMySword", "MySword", "mysword", "LootedOwner");
         NickRenamedItemScanner.ChatActionSpec spec =
                 NickRenamedItemScanner.buildDetectedChatSpec(nick, "hand", detected, 42);
-        assertTrue(spec.prefixText.contains("CoolNick99"));
+        assertTrue(spec.prefixText.contains("\u00a7cCoolNick99"));
         assertTrue(spec.prefixText.contains("RealPlayer"));
         assertTrue(spec.prefixText.contains("holding renamed hand"));
         assertTrue(spec.prefixText.contains("LootedOwner"));
@@ -234,11 +238,17 @@ public final class NickRenamedItemScannerTest {
             List<NickRenamedItemScanner.ChatActionSpec> chatSpecs =
                     NickRenamedItemScanner.buildSearchResultSpecs(res, "NickOne");
             assertEquals(3, chatSpecs.size());
+            assertTrue(chatSpecs.get(0).prefixText.contains("Renamed item matches for"));
+            assertTrue(chatSpecs.get(0).prefixText.contains("[\u00a7cNickOne\u00a77]"));
+            assertFalse(chatSpecs.get(0).prefixText.contains("players:"));
+            assertFalse(chatSpecs.get(0).prefixText.contains("DB "));
             assertEquals("/infop ExactOwner", chatSpecs.get(1).clickCommand);
             assertTrue(NickRenamedItemScanner.stripFormattingExact(chatSpecs.get(1).linkText).contains("[MVP+]"));
             assertTrue(chatSpecs.get(1).linkText.contains("ExactOwner"));
-            assertTrue(chatSpecs.get(1).prefixText.contains("[Exact]"));
-            assertTrue(chatSpecs.get(2).prefixText.contains("[Part]"));
+            assertEquals("\u00a7a[Found] ", chatSpecs.get(1).prefixText);
+            assertFalse(chatSpecs.get(1).prefixText.contains("\u2022"));
+            assertEquals("\u00a77 - \u00a7bKnight stone sword \u00a7fExcal\u00a7r", chatSpecs.get(1).suffixText);
+            assertEquals("\u00a7e[Part] ", chatSpecs.get(2).prefixText);
 
             // Strict exact + formatting check sends exact=1&exact_format=1&raw=... and formats exact hits cleanly.
             NickRenamedItemScanner.SearchResponse strictRes =
@@ -266,9 +276,110 @@ public final class NickRenamedItemScannerTest {
                     NickRenamedItemScanner.buildSearchResultSpecs(missWithOtherStyles, "NickOne");
             assertEquals(1, missSpecs.size());
             assertTrue(missSpecs.get(0).linkText.contains("[Show Same Name]"));
+            assertFalse(missSpecs.get(0).prefixText.contains("players"));
             assertEquals("/nickitemdb --plain Excal", missSpecs.get(0).clickCommand);
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    public void preservesChatComponentStyleAcrossLineWraps() {
+        NickRenamedItemScanner.NickIdentity nick = new NickRenamedItemScanner.NickIdentity(
+                "JesseBrown2018", null, "dedupe-key");
+        NickRenamedItemScanner.DetectedItem detected = new NickRenamedItemScanner.DetectedItem(
+                "\u00a76[Phopenoix's Gold Sword (X)",
+                "[Phopenoix's Gold Sword (X)",
+                "[phopenoix's gold sword (x)",
+                "JesseBrown2018");
+        NickRenamedItemScanner.ChatActionSpec spec =
+                NickRenamedItemScanner.buildDetectedChatSpec(nick, "hand", detected, 7);
+
+        List<NickRenamedItemScanner.LegacyStyleRun> linkRuns =
+                NickRenamedItemScanner.parseLegacyStyleRuns(spec.linkText);
+        assertEquals(1, linkRuns.size());
+        NickRenamedItemScanner.LegacyStyleRun buttonRun = linkRuns.get(0);
+        assertEquals("[Search item owner]", buttonRun.text);
+        assertEquals('a', buttonRun.colorCode);
+        assertTrue(buttonRun.bold);
+        assertFalse("Button text must not rely on inline section codes so line wrapping preserves color",
+                buttonRun.text.contains("\u00a7"));
+        assertEquals("/nickitemdb 7", spec.clickCommand);
+        assertTrue(spec.hoverText.contains("Click to search the owner of this item"));
+
+        // Verify prefix color transitions (e.g. gold item name followed by §r space) also split cleanly.
+        List<NickRenamedItemScanner.LegacyStyleRun> prefixRuns =
+                NickRenamedItemScanner.parseLegacyStyleRuns(spec.prefixText);
+        assertFalse(prefixRuns.isEmpty());
+        for (NickRenamedItemScanner.LegacyStyleRun run : prefixRuns) {
+            assertFalse(run.text.contains("\u00a7"));
+        }
+    }
+
+    @Test
+    public void verifiesCandidateOwnerAgainstLiveHypixelBlitzStats() {
+        String uuid = "0123456789abcdef0123456789abcdef";
+        NickRenamedItemScanner.MatchRecord match = new NickRenamedItemScanner.MatchRecord(
+                uuid, "Joany", "MVP++", "GOLD", "GOLD",
+                "Phoenix gold sword",
+                "[Phopenoix's Gold Sword (X)",
+                "\u00a76[Phopenoix's Gold Sword (X)",
+                true, true, 5000L, 400L);
+        NickRenamedItemScanner.SearchResponse strictRes = new NickRenamedItemScanner.SearchResponse(
+                "[Phopenoix's Gold Sword (X)",
+                "\u00a76[Phopenoix's Gold Sword (X)",
+                "[phopenoix's gold sword (x)",
+                true, true, 1, 1, 0, 1, 60504,
+                Collections.singletonList(match));
+
+        // 1. VERIFIED when Hypixel Blitz stats match exact formatting (even with & vs § syntax).
+        JsonObject verifiedPlayer = playerWithHungerGamesRename(
+                "kit_item_rename_Phoenix_gold_sword", "&6[Phopenoix's Gold Sword (X)");
+        NickRenamedItemScanner.VerificationResult verified =
+                NickRenamedItemScanner.verifyMatchAgainstPlayerData(strictRes, match, verifiedPlayer);
+        assertEquals(NickRenamedItemScanner.VerificationStatus.VERIFIED, verified.status);
+
+        // 2. CHANGED when the player renamed that item to something else.
+        JsonObject changedPlayer = playerWithHungerGamesRename(
+                "kit_item_rename_Phoenix_gold_sword", "\u00a7cNew Sword Name");
+        NickRenamedItemScanner.VerificationResult changed =
+                NickRenamedItemScanner.verifyMatchAgainstPlayerData(strictRes, match, changedPlayer);
+        assertEquals(NickRenamedItemScanner.VerificationStatus.CHANGED, changed.status);
+        assertEquals("\u00a7cNew Sword Name", changed.currentItemName);
+
+        Map<String, NickRenamedItemScanner.VerificationResult> changedMap =
+                new HashMap<String, NickRenamedItemScanner.VerificationResult>();
+        changedMap.put(NickRenamedItemScanner.verificationKey(match), changed);
+        List<NickRenamedItemScanner.ChatActionSpec> changedSpecs =
+                NickRenamedItemScanner.buildSearchResultSpecs(strictRes, "JesseBrown2018", changedMap);
+        assertEquals("\u00a77[Outdated] ", changedSpecs.get(1).prefixText);
+        assertTrue(changedSpecs.get(1).suffixText.contains("(renamed/removed)"));
+        assertTrue(changedSpecs.get(1).hoverText.contains("Current name:"));
+
+        // 3. CHANGED when HungerGames stats exist with no matching renamed item.
+        JsonObject emptyHgPlayer = playerWithHungerGamesRename(null, null);
+        NickRenamedItemScanner.VerificationResult cleared =
+                NickRenamedItemScanner.verifyMatchAgainstPlayerData(strictRes, match, emptyHgPlayer);
+        assertEquals(NickRenamedItemScanner.VerificationStatus.CHANGED, cleared.status);
+        assertEquals("", cleared.currentItemName);
+
+        // 4. UNVERIFIED when profile or HungerGames stats are missing.
+        assertEquals(NickRenamedItemScanner.VerificationStatus.UNVERIFIED,
+                NickRenamedItemScanner.verifyMatchAgainstPlayerData(strictRes, match, null).status);
+        assertEquals(NickRenamedItemScanner.VerificationStatus.UNVERIFIED,
+                NickRenamedItemScanner.verifyMatchAgainstPlayerData(strictRes, match, new JsonObject()).status);
+    }
+
+    private static JsonObject playerWithHungerGamesRename(String key, String value) {
+        JsonObject hg = new JsonObject();
+        hg.addProperty("kills", 5000);
+        if (key != null && value != null) {
+            hg.addProperty(key, value);
+        }
+        JsonObject stats = new JsonObject();
+        stats.add("HungerGames", hg);
+        JsonObject player = new JsonObject();
+        player.add("stats", stats);
+        return player;
     }
 }

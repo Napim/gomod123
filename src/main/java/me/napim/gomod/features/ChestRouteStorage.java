@@ -322,6 +322,47 @@ public final class ChestRouteStorage {
         return true;
     }
 
+    /**
+     * Renames a key inside an insertion-ordered map while preserving exact iteration order.
+     * Package-private for unit testing without Minecraft classes.
+     */
+    static <T> boolean renameKeyInPlace(Map<String, T> map, String oldKey, String newKey) {
+        if (map == null || oldKey == null || newKey == null
+                || oldKey.isEmpty() || newKey.isEmpty()
+                || oldKey.equals(newKey)
+                || !map.containsKey(oldKey) || map.containsKey(newKey)) {
+            return false;
+        }
+        Map<String, T> reordered = new LinkedHashMap<>(map.size());
+        for (Map.Entry<String, T> entry : map.entrySet()) {
+            String key = oldKey.equals(entry.getKey()) ? newKey : entry.getKey();
+            reordered.put(key, entry.getValue());
+        }
+        map.clear();
+        map.putAll(reordered);
+        return true;
+    }
+
+    /**
+     * Renames one saved path on a map in place (preserving route palette color order).
+     *
+     * @return false if missing, duplicate, or invalid
+     */
+    public static boolean renamePath(String mapKey, String oldPathName, String newPathName) {
+        if (mapKey == null || mapKey.isEmpty()) {
+            return false;
+        }
+        Map<String, List<Vec3>> paths = ROUTES.get(mapKey);
+        if (!renameKeyInPlace(paths, oldPathName, newPathName)) {
+            return false;
+        }
+        if (oldPathName.equals(MAIN_PATH.get(mapKey))) {
+            MAIN_PATH.put(mapKey, newPathName);
+        }
+        save();
+        return true;
+    }
+
     public static List<String> listMapKeys() {
         return new ArrayList<>(ROUTES.keySet());
     }

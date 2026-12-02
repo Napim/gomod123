@@ -1,5 +1,6 @@
 package me.napim.gomod.render;
 
+import me.napim.gomod.GomodInternalFeatures;
 import me.napim.gomod.features.BlitzChallengeBadgeEquip;
 import me.napim.gomod.features.RenderProfiler;
 import net.minecraft.client.entity.AbstractClientPlayer;
@@ -20,7 +21,7 @@ public final class LayerBlitzChallengeBadge implements LayerRenderer<AbstractCli
     @Override
     public void doRenderLayer(AbstractClientPlayer player, float limbSwing, float limbSwingAmount,
                               float partialTicks, float ageInTicks, float netHeadYaw, float headPitch, float scale) {
-        if (RenderProfiler.shouldBypassPlayerHooks()) return;
+        if (!GomodInternalFeatures.isBlitzChallengesEnabled() || RenderProfiler.shouldBypassPlayerHooks()) return;
         BlitzChallengeBadgeEquip.renderOnPlayer(playerRenderer, player, scale);
     }
 

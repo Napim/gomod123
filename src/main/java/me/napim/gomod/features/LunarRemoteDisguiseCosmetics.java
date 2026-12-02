@@ -25,12 +25,14 @@ public final class LunarRemoteDisguiseCosmetics {
     private LunarRemoteDisguiseCosmetics() { }
 
     public static boolean shouldHideProfile(GameProfile profile) {
-        return GomodFixes.isWeaveRuntime()
+        return RemoteDisguiseManager.hasEntries()
+                && GomodFixes.isWeaveRuntime()
                 && RemoteDisguiseManager.getManualDisguiseTarget(profile) != null
                 && !RemoteDisguiseManager.isManualFullLunarDisguise(profile);
     }
 
     public static boolean shouldHideBridge(Object player) {
+        if (!RemoteDisguiseManager.hasEntries()) return false;
         if (player instanceof EntityPlayer) return shouldHideProfile(((EntityPlayer)player).getGameProfile());
         if (player == null) return false;
         try {
@@ -45,7 +47,6 @@ public final class LunarRemoteDisguiseCosmetics {
     public static void endPlayerRender() {
         Deque<Boolean> scopes = PLAYER_SCOPES.get();
         if (!scopes.isEmpty()) scopes.removeLast();
-        if (scopes.isEmpty()) PLAYER_SCOPES.remove();
     }
     public static boolean shouldHideCurrentPlayer() {
         Deque<Boolean> scopes = PLAYER_SCOPES.get();

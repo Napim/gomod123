@@ -19,6 +19,18 @@ public final class EntityOutlineDepthUtil {
      * @return false if blit could not run (caller should skip depth-test for Player Queuer this frame)
      */
     public static boolean tryCopyMainDepthToOutline(Minecraft mc, Framebuffer outlineFb) {
+        return copyMainDepth(mc, outlineFb, false);
+    }
+
+    /**
+     * Uses the outline framebuffer already bound as both read and draw target.
+     * Restores its read binding after the depth copy.
+     */
+    public static boolean tryCopyMainDepthToBoundOutline(Minecraft mc, Framebuffer outlineFb) {
+        return copyMainDepth(mc, outlineFb, true);
+    }
+
+    private static boolean copyMainDepth(Minecraft mc, Framebuffer outlineFb, boolean outlineAlreadyBound) {
         if (mc == null || mc.getFramebuffer() == null || outlineFb == null) {
             return false;
         }
@@ -34,11 +46,11 @@ public final class EntityOutlineDepthUtil {
             if (w <= 0 || h <= 0) {
                 return false;
             }
-            int prevRead = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
-            int prevDraw = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+            int prevRead = outlineAlreadyBound ? draw : GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+            int prevDraw = outlineAlreadyBound ? draw : GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
             try {
                 GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);
-                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, draw);
+                if (!outlineAlreadyBound) GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, draw);
                 GL30.glBlitFramebuffer(
                         0, 0, w, h,
                         0, 0, w, h,
@@ -46,9 +58,9 @@ public final class EntityOutlineDepthUtil {
                         GL11.GL_NEAREST);
             } finally {
                 GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevRead);
-                GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
+                if (!outlineAlreadyBound) GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDraw);
             }
-            outlineFb.bindFramebuffer(false);
+            if (!outlineAlreadyBound) outlineFb.bindFramebuffer(false);
             return true;
         } catch (Throwable t) {
             if (!loggedFailure) {

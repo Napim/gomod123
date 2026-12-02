@@ -38,13 +38,14 @@ public final class BlitzSoloExtendedResults {
     private static final String RESULT_DIVIDER = "▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬";
     private static final Pattern PLACEMENT_LINE = Pattern.compile("^(?:1st|2nd|3rd)\\s*-");
     private static final Pattern OFFICIAL_RANKED_RESULT = Pattern.compile(
-            "^(?:Winner|1st|2nd|3rd)\\s*-\\s*(\\[[^\\]]+\\])\\s*([A-Za-z0-9_]{3,16})(?=\\s|$)",
+            "^(?:Winner|1st|2nd|3rd)\\s*-\\s*(\\[[^\\]]+\\])\\s*([A-Za-z0-9_]{3,16})(?=\\s|\\[|\\(|$)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern WINNER_KIT_LINE = Pattern.compile(
-            "^Winner\\s*-\\s*(?:\\[[^\\]]+\\]\\s*)?([A-Za-z0-9_]{3,16})\\s*\\(([^()]+)\\)\\s*$",
+            "^Winner\\s*-\\s*(?:\\[[^\\]]+\\]\\s*)*([A-Za-z0-9_]{3,16})(?:\\s*\\[[^\\]]+\\])*\\s*\\(([^()]+)\\)\\s*$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern PLAYER_AFTER_DASH = Pattern.compile(
-            "^\\s*(?:\\[[^\\]]+\\]\\s*)?([A-Za-z0-9_]{3,16})(?=\\s|$)");
+            "^\\s*(?:\\[[^\\]]+\\]\\s*)*([A-Za-z0-9_]{3,16})(?=\\s|\\[|\\(|$)",
+            Pattern.UNICODE_CHARACTER_CLASS);
     /** Numeric brackets can be appended player counters, never a Hypixel rank prefix. */
     private static final Pattern NUMERIC_BRACKET_PREFIX = Pattern.compile("^\\[[0-9,]+\\]\\s+");
     private static final Pattern DEATHMATCH_KILL_LINE = Pattern.compile(
@@ -63,6 +64,9 @@ public final class BlitzSoloExtendedResults {
     private static final long CAGE_COUNTDOWN_DURATION_MS = 15000L;
 
     private long resultHeaderAtMs;
+    private long recentDividerAtMs;
+    private String recentDivider;
+    private String resultDividerForCard = EnumChatFormatting.BOLD + RESULT_DIVIDER;
     private Map<String, Integer> killSnapshot = Collections.emptyMap();
     private Map<String, String> formattedNameSnapshot = Collections.emptyMap();
     private Map<String, String> kitSnapshot = Collections.emptyMap();
@@ -89,6 +93,7 @@ public final class BlitzSoloExtendedResults {
     private List<String> liveDeathmatchPlayers = Collections.emptyList();
     private BlitzStarMatchSummary.Snapshot starSnapshot = BlitzStarMatchSummary.snapshot();
     private final Set<String> topThreeNamesLower = new HashSet<String>();
+    private int parsedTopThreePositions;
     private boolean emitted;
     private List<ResultPlayer> pendingRows;
     private long emitAfterMs;
@@ -189,8 +194,12 @@ public final class BlitzSoloExtendedResults {
         if (withoutLegacyCodes != null) {
             message = withoutLegacyCodes;
         }
-        message = message.replaceAll("\\s+", " ").trim();
+        message = message.replaceAll("(?U)\\s+", " ").trim();
         long now = System.currentTimeMillis();
+        if (isResultDivider(message)) {
+            recentDividerAtMs = now;
+            recentDivider = component.getFormattedText();
+        }
 
         String messageLower = message.toLowerCase(Locale.ROOT);
         if (messageLower.startsWith("the game starts in ") && !messageTrackingActive) {
@@ -224,6 +233,9 @@ public final class BlitzSoloExtendedResults {
             }
             // Snapshot here, before the GAME OVER cleanup in KillCounter can discard match kills.
             resultHeaderAtMs = now;
+            resultDividerForCard = recentDivider != null && now - recentDividerAtMs <= RESULT_BLOCK_TIMEOUT_MS
+                    ? recentDivider : EnumChatFormatting.BOLD + RESULT_DIVIDER;
+            recentDivider = null;
             messageTrackingActive = false;
             killSnapshot = KillCounter.getAllKillCounts();
             messageCountSnapshot = new HashMap<String, Integer>(liveMessageCounts);
@@ -265,6 +277,7 @@ public final class BlitzSoloExtendedResults {
             resultDisguises.putAll(snapshotRemoteDisguiseNames(resultNames));
             remoteDisguiseNameSnapshot = resultDisguises;
             topThreeNamesLower.clear();
+            parsedTopThreePositions = 0;
             emitted = false;
             pendingRows = null;
             mapPlayerLineEmitted = true;
@@ -324,6 +337,7 @@ public final class BlitzSoloExtendedResults {
 
         String name = extractPlacementName(message.substring(placement.end()));
         if (name != null) {
+            parsedTopThreePositions |= 1 << (message.charAt(0) - '1');
             addTopThreeNameAliases(name);
             rememberRemoteDisguiseName(name);
             // Hypixel's own top-three rows contain authoritative rank/name formatting.
@@ -341,10 +355,8 @@ public final class BlitzSoloExtendedResults {
         if (message.startsWith("3rd") && !emitted) {
             emitted = true;
             if (ConfigManager.isBlitzExtendedResultsEnabled()) {
-                pendingRows = buildExtraRows();
-                if (!ConfigManager.isBlitzExtendedResultsMorePositionsEnabled()) {
-                    pendingRows = Collections.emptyList();
-                }
+                pendingRows = ConfigManager.isBlitzExtendedResultsMorePositionsEnabled()
+                        ? buildExtraRows() : Collections.emptyList();
                 if (pendingRows.isEmpty() && !shouldPrintStarSummary() && !shouldPrintDeathmatchPlayers()
                         && !shouldPrintMessageCounts()) {
                     pendingRows = null;
@@ -496,6 +508,10 @@ public final class BlitzSoloExtendedResults {
     }
 
     private List<ResultPlayer> buildExtraRows() {
+        // A missing official placement could also appear in the kill feed and be printed twice.
+        if (parsedTopThreePositions != 0b111) {
+            return Collections.emptyList();
+        }
         List<ResultPlayer> rows = new ArrayList<ResultPlayer>();
         Set<String> emittedAliasesLower = new HashSet<String>();
         for (Map.Entry<String, Integer> entry : killSnapshot.entrySet()) {
@@ -707,7 +723,7 @@ public final class BlitzSoloExtendedResults {
         }
     }
 
-    private static void printCenteredLine(Minecraft mc, String contents) {
+    private void printCenteredLine(Minecraft mc, String contents) {
         String line = EnumChatFormatting.WHITE + centeredLeadingSpaces(contents) + contents;
         preserveDisguiseResultText(line);
         mc.thePlayer.addChatMessage(new ChatComponentText(line));
@@ -747,7 +763,7 @@ public final class BlitzSoloExtendedResults {
         printCenteredLine(mc, EnumChatFormatting.DARK_GREEN + "Deathmatch players:");
         int maxLineWidth = mc.fontRendererObj == null
                 ? Integer.MAX_VALUE
-                : Math.max(40, mc.fontRendererObj.getStringWidth(RESULT_DIVIDER) - 12);
+                : Math.max(40, mc.fontRendererObj.getStringWidth(resultDividerForCard) - 12);
         String separator = EnumChatFormatting.GRAY + ", ";
         StringBuilder contents = new StringBuilder();
         for (String playerName : deathmatchPlayersSnapshot) {
@@ -1240,7 +1256,7 @@ public final class BlitzSoloExtendedResults {
         return containsAnyLower(aliases, KillCounter.getLookupNamesForResults(b));
     }
 
-    private static String centeredLeadingSpaces(String formattedContents) {
+    private String centeredLeadingSpaces(String formattedContents) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.fontRendererObj == null) {
             return "";
@@ -1248,12 +1264,12 @@ public final class BlitzSoloExtendedResults {
         // The font hooks can rewrite a name while measuring it, then rewrite it again while drawing. Freeze this
         // already-formatted result row before either pass so a disguise cannot change its measured pixel width.
         preserveDisguiseResultText(formattedContents);
-        int remainingPixels = mc.fontRendererObj.getStringWidth(RESULT_DIVIDER)
+        int remainingPixels = mc.fontRendererObj.getStringWidth(resultDividerForCard)
                 - mc.fontRendererObj.getStringWidth(formattedContents);
         if (remainingPixels <= 0) {
             return "";
         }
-        int spaces = remainingPixels / (2 * Math.max(1, mc.fontRendererObj.getStringWidth(" ")));
+        int spaces = Math.round(remainingPixels / (2.0F * Math.max(1, mc.fontRendererObj.getStringWidth(" "))));
         StringBuilder out = new StringBuilder(spaces);
         for (int i = 0; i < spaces; i++) {
             out.append(' ');

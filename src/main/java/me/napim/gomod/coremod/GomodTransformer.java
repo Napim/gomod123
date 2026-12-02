@@ -21,6 +21,7 @@ import java.util.List;
 
 public class GomodTransformer implements IClassTransformer {
 
+    private static final boolean FABRIC_RUNTIME = isFabricRuntime();
     private final List<Hook> hooks = new ArrayList<>();
 
     public GomodTransformer() {
@@ -52,6 +53,9 @@ public class GomodTransformer implements IClassTransformer {
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
         if (basicClass == null) {
             return null;
+        }
+        if (FABRIC_RUNTIME) {
+            return basicClass;
         }
 
         String nameSlash = name != null ? name.replace('.', '/') : "";
@@ -97,5 +101,15 @@ public class GomodTransformer implements IClassTransformer {
         return hook instanceof ModelPlayerPeePoseForgeHook && "bbr".equals(nameSlash)
                 || hook instanceof ModelBipedPeePoseForgeHook && "bbj".equals(nameSlash)
                 || hook instanceof RendererLivingPeeStainForgeHook && "bjl".equals(nameSlash);
+    }
+
+    private static boolean isFabricRuntime() {
+        String resource = "net/fabricmc/loader/api/FabricLoader.class";
+        ClassLoader cl = Thread.currentThread().getContextClassLoader();
+        if (cl != null && cl.getResource(resource) != null) {
+            return true;
+        }
+        ClassLoader own = GomodTransformer.class.getClassLoader();
+        return own != null && own.getResource(resource) != null;
     }
 }

@@ -1,9 +1,5 @@
 package me.napim.gomod.features;
 
-import java.text.DecimalFormat;
-import java.util.ArrayList;
-import java.util.List;
-
 import me.napim.gomod.gui.GomodHudEditorGUI;
 import me.napim.gomod.gui.HudEditorBackgroundMask;
 import me.napim.gomod.gui.HudEditorModuleTransition;
@@ -11,14 +7,11 @@ import me.napim.gomod.gui.MoreHudSettingsGUI;
 import me.napim.gomod.util.HudGlState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GlStateManager;
-import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.entity.player.InventoryPlayer;
 import net.minecraft.init.Items;
 import net.minecraft.item.ItemStack;
-import org.lwjgl.opengl.GL11;
 
 /**
  * Armor + held-item durability HUD (inspired by Powns ArmorStatus HUD), integrated into moreHUD / HUD Editor.
@@ -156,12 +149,13 @@ public final class MoreHudArmorStatusFeature {
     /** Leggings icon only — durability text stays aligned with other rows. */
     private static final int LEGGINGS_ITEM_Y_NUDGE_VERTICAL = 2;
     private static final int LEGGINGS_ITEM_Y_NUDGE_HORIZONTAL = 1;
-    private static final DecimalFormat PERCENT_FMT = new DecimalFormat("#0.00");
+    private static final LayoutBox SCRATCH_LAYOUT = new LayoutBox();
 
     private static final class LayoutBox {
         int width;
         int height;
         LayoutMode layoutMode;
+        DurabilityMode duraMode;
         int duraTextW;
         boolean duraRight;
         int iconColRelX;
@@ -169,15 +163,23 @@ public final class MoreHudArmorStatusFeature {
         int bgMaxX;
         int bgMinY;
         int bgMaxY;
-        int[] slotRelX;
-        int[] slotRelY;
-        SlotKind[] kinds;
+        int count;
+        final int[] slotRelX = new int[5];
+        final int[] slotRelY = new int[5];
+        final SlotKind[] kinds = new SlotKind[5];
+        final ItemStack[] slotStacks = new ItemStack[5];
+        final String[] slotDuraText = new String[5];
+        final int[] slotDuraScaledW = new int[5];
     }
 
     private MoreHudArmorStatusFeature() {
     }
 
     public static void render(Minecraft mc) {
+        render(mc, null);
+    }
+
+    public static void render(Minecraft mc, ScaledResolution sr) {
         if (mc == null || mc.fontRendererObj == null) {
             return;
         }
@@ -194,21 +196,25 @@ public final class MoreHudArmorStatusFeature {
         if (!hudEditor && (mc.thePlayer == null || mc.theWorld == null)) {
             return;
         }
-        ScaledResolution sr = new ScaledResolution(mc);
+        if (sr == null) {
+            sr = new ScaledResolution(mc);
+        }
+        final ScaledResolution sharedSr = sr;
         int cx = sr.getScaledWidth() / 2 + ConfigManager.getMoreHudArmorStatusOffsetCenterX();
         int cy = ConfigManager.getMoreHudArmorStatusPosY();
         float scale = ConfigManager.getMoreHudArmorStatusScale();
         drawWithRowScale(cx, cy, scale,
-                () -> drawBlock(mc, mc.fontRendererObj, cx, cy, scale, false, hudEditor));
+                () -> drawBlock(mc, mc.fontRendererObj, sharedSr, cx, cy, scale, false, hudEditor));
     }
 
     public static void renderGalleryAt(Minecraft mc, int anchorX, int anchorY) {
         if (mc == null || mc.fontRendererObj == null) {
             return;
         }
+        ScaledResolution sr = new ScaledResolution(mc);
         float scale = ConfigManager.getMoreHudArmorStatusScale();
         drawWithRowScale(anchorX, anchorY, scale,
-                () -> drawBlock(mc, mc.fontRendererObj, anchorX, anchorY, scale, true, true));
+                () -> drawBlock(mc, mc.fontRendererObj, sr, anchorX, anchorY, scale, true, true));
     }
 
     /**
@@ -311,40 +317,64 @@ public final class MoreHudArmorStatusFeature {
         if (fr == null) {
             return null;
         }
-        List<SlotKind> slots = visibleSlots(mc);
-        if (slots.isEmpty()) {
+        LayoutBox box = SCRATCH_LAYOUT;
+        int n = populateVisibleSlots(box.kinds);
+        if (n == 0) {
             return null;
         }
+        box.count = n;
         DurabilityMode mode = DurabilityMode.fromIndex(ConfigManager.getMoreHudArmorStatusDuraMode());
         LayoutMode layoutMode = LayoutMode.fromIndex(ConfigManager.getMoreHudArmorStatusLayout());
         boolean duraRight = ConfigManager.isMoreHudArmorStatusDuraRight();
         boolean vertical = layoutMode.isVertical();
-        int n = slots.size();
-        SlotKind[] kinds = slots.toArray(new SlotKind[n]);
         float textScale = durabilityTextScale();
-        int maxDuraTextW = maxDuraTextWidth(fr, mode, mc, kinds, galleryPreviewStacks, includeEmptyHeldInBackground,
-                textScale);
+        int maxDuraTextW = 0;
+        for (int i = 0; i < n; i++) {
+            ItemStack stack = resolveStackForLayout(mc, box.kinds[i], galleryPreviewStacks, includeEmptyHeldInBackground);
+            box.slotStacks[i] = stack;
+            String dura = (stack == null || mode == DurabilityMode.NONE) ? "" : formatDura(stack, mode);
+            box.slotDuraText[i] = dura;
+            int scaledW = dura.isEmpty() ? 0 : scaledTextWidth(fr.getStringWidth(dura), textScale);
+            box.slotDuraScaledW[i] = scaledW;
+            if (scaledW > maxDuraTextW) {
+                maxDuraTextW = scaledW;
+            }
+        }
+        if (maxDuraTextW == 0 && mode != DurabilityMode.NONE) {
+            switch (mode) {
+                case PERCENTAGE:
+                    maxDuraTextW = scaledTextWidth(fr.getStringWidth("100%"), textScale);
+                    break;
+                case COMPARED:
+                    maxDuraTextW = scaledTextWidth(fr.getStringWidth("0/0"), textScale);
+                    break;
+                case REGULAR:
+                    maxDuraTextW = scaledTextWidth(fr.getStringWidth("0"), textScale);
+                    break;
+                case NONE:
+                default:
+                    break;
+            }
+        }
         int sideTextW = layoutMode.usesSideDurabilityText() && maxDuraTextW > 0 ? maxDuraTextW + DURA_TEXT_GAP : 0;
         int iconColRelX = layoutMode.usesSideDurabilityText() && !duraRight ? sideTextW : 0;
-        int[] relX = new int[n];
-        int[] relY = new int[n];
         if (vertical) {
             int cursorY = 0;
             for (int i = 0; i < n; i++) {
-                relX[i] = iconColRelX;
-                relY[i] = cursorY;
+                box.slotRelX[i] = iconColRelX;
+                box.slotRelY[i] = cursorY;
                 if (i + 1 < n) {
-                    cursorY += verticalStepBetween(kinds[i], kinds[i + 1]);
+                    cursorY += verticalStepBetween(box.kinds[i], box.kinds[i + 1]);
                 }
             }
         } else {
             int cursorX = 0;
             int stepBlockWidth = layoutMode.usesSideDurabilityText() ? ITEM_SIZE + sideTextW : ITEM_SIZE;
             for (int i = 0; i < n; i++) {
-                relX[i] = cursorX + iconColRelX;
-                relY[i] = 0;
+                box.slotRelX[i] = cursorX + iconColRelX;
+                box.slotRelY[i] = 0;
                 if (i + 1 < n) {
-                    cursorX += horizontalStepBetween(stepBlockWidth, kinds[i], kinds[i + 1]);
+                    cursorX += horizontalStepBetween(stepBlockWidth, box.kinds[i], box.kinds[i + 1]);
                 }
             }
         }
@@ -355,27 +385,26 @@ public final class MoreHudArmorStatusFeature {
         int bgMaxX = Integer.MIN_VALUE;
         int bgMinY = Integer.MAX_VALUE;
         int bgMaxY = Integer.MIN_VALUE;
+        int textH = scaledTextHeight(fr, textScale);
         for (int i = 0; i < n; i++) {
-            ItemStack stack = resolveStackForLayout(mc, kinds[i], galleryPreviewStacks, includeEmptyHeldInBackground);
-            String dura = stack == null ? "" : formatDura(stack, mode);
-            int slotTextW = dura.isEmpty() ? 0 : scaledTextWidth(fr.getStringWidth(dura), textScale);
+            int slotTextW = box.slotDuraScaledW[i];
             boolean hasText = slotTextW > 0;
-            int slotTextH = hasText ? scaledTextHeight(fr, textScale) : 0;
-            int rowX = relX[i];
-            int rowY = relY[i];
-            int itemY = slotItemY(rowY, kinds[i], layoutMode, fr, hasText, textScale);
+            int slotTextH = hasText ? textH : 0;
+            int rowX = box.slotRelX[i];
+            int rowY = box.slotRelY[i];
+            int itemY = slotItemY(rowY, box.kinds[i], layoutMode, fr, hasText, textScale);
             int textY = slotTextY(rowY, layoutMode, fr, hasText, textScale);
             int groupLeft = slotGroupLeft(rowX, slotTextW, layoutMode, duraRight, sideTextW);
             int groupRight = slotGroupRight(rowX, slotTextW, layoutMode, duraRight, sideTextW);
             int groupTop = Math.min(itemY, hasText ? textY : itemY);
             int groupBottom = Math.max(itemY + ITEM_SIZE, hasText ? textY + slotTextH : itemY + ITEM_SIZE);
-            maxX = Math.max(maxX, groupRight);
-            maxY = Math.max(maxY, groupBottom);
-            if (includeSlotInBackground(mc, kinds[i], galleryPreviewStacks, includeEmptyHeldInBackground)) {
-                bgMinX = Math.min(bgMinX, groupLeft);
-                bgMaxX = Math.max(bgMaxX, groupRight);
-                bgMinY = Math.min(bgMinY, groupTop);
-                bgMaxY = Math.max(bgMaxY, groupBottom);
+            if (groupRight > maxX) maxX = groupRight;
+            if (groupBottom > maxY) maxY = groupBottom;
+            if (includeSlotInBackground(mc, box.kinds[i], galleryPreviewStacks, includeEmptyHeldInBackground)) {
+                if (groupLeft < bgMinX) bgMinX = groupLeft;
+                if (groupRight > bgMaxX) bgMaxX = groupRight;
+                if (groupTop < bgMinY) bgMinY = groupTop;
+                if (groupBottom > bgMaxY) bgMaxY = groupBottom;
             }
         }
         if (maxX == Integer.MIN_VALUE) {
@@ -393,9 +422,8 @@ public final class MoreHudArmorStatusFeature {
             bgMaxY = maxY;
         }
 
-        LayoutBox box = new LayoutBox();
         box.layoutMode = layoutMode;
-        box.kinds = kinds;
+        box.duraMode = mode;
         box.duraTextW = sideTextW;
         box.duraRight = duraRight;
         box.iconColRelX = iconColRelX;
@@ -403,51 +431,33 @@ public final class MoreHudArmorStatusFeature {
         box.bgMaxX = bgMaxX;
         box.bgMinY = bgMinY;
         box.bgMaxY = bgMaxY;
-        box.slotRelX = new int[n];
-        box.slotRelY = new int[n];
-        for (int i = 0; i < n; i++) {
-            box.slotRelX[i] = relX[i];
-            box.slotRelY[i] = relY[i];
-        }
         box.width = maxX;
         box.height = maxY;
         return box;
     }
 
-    /** Widest durability string among visible slots. */
-    private static int maxDuraTextWidth(FontRenderer fr, DurabilityMode mode, Minecraft mc, SlotKind[] kinds,
-            boolean galleryPreviewStacks, boolean fillEmptyInEditor, float textScale) {
-        if (fr == null || mode == DurabilityMode.NONE || kinds == null) {
-            return 0;
+    private static int populateVisibleSlots(SlotKind[] outKinds) {
+        int n = 0;
+        int heldPlacement = ConfigManager.getMoreHudArmorStatusHeldPlacement();
+        if (heldPlacement == ConfigManager.MORE_HUD_ARMOR_HELD_ABOVE) {
+            outKinds[n++] = SlotKind.HELD;
         }
-        int max = 0;
-        for (SlotKind kind : kinds) {
-            ItemStack stack = resolveStackForLayout(mc, kind, galleryPreviewStacks, fillEmptyInEditor);
-            if (stack == null) {
-                continue;
-            }
-            String dura = formatDura(stack, mode);
-            if (!dura.isEmpty()) {
-                max = Math.max(max, scaledTextWidth(fr.getStringWidth(dura), textScale));
-            }
+        if (ConfigManager.isMoreHudArmorStatusShowHelmet()) {
+            outKinds[n++] = SlotKind.HELMET;
         }
-        if (max == 0) {
-            switch (mode) {
-                case PERCENTAGE:
-                    max = scaledTextWidth(fr.getStringWidth("100%"), textScale);
-                    break;
-                case COMPARED:
-                    max = scaledTextWidth(fr.getStringWidth("0/0"), textScale);
-                    break;
-                case REGULAR:
-                    max = scaledTextWidth(fr.getStringWidth("0"), textScale);
-                    break;
-                case NONE:
-                default:
-                    break;
-            }
+        if (ConfigManager.isMoreHudArmorStatusShowChest()) {
+            outKinds[n++] = SlotKind.CHEST;
         }
-        return max;
+        if (ConfigManager.isMoreHudArmorStatusShowLegs()) {
+            outKinds[n++] = SlotKind.LEGS;
+        }
+        if (ConfigManager.isMoreHudArmorStatusShowBoots()) {
+            outKinds[n++] = SlotKind.BOOTS;
+        }
+        if (heldPlacement == ConfigManager.MORE_HUD_ARMOR_HELD_DOWN) {
+            outKinds[n++] = SlotKind.HELD;
+        }
+        return n;
     }
 
     private static boolean includeSlotInBackground(Minecraft mc, SlotKind kind, boolean galleryPreviewStacks,
@@ -574,8 +584,8 @@ public final class MoreHudArmorStatusFeature {
         return Math.max(0, (ITEM_SIZE - scaledTextHeight(fr, textScale)) / 2) + 2;
     }
 
-    private static void drawBlock(Minecraft mc, FontRenderer fr, int anchorX, int anchorY, float renderScale,
-            boolean galleryPreviewStacks, boolean fillEmptySlotsInEditor) {
+    private static void drawBlock(Minecraft mc, FontRenderer fr, ScaledResolution sr, int anchorX, int anchorY,
+            float renderScale, boolean galleryPreviewStacks, boolean fillEmptySlotsInEditor) {
         LayoutBox box = buildLayout(mc, galleryPreviewStacks, fillEmptySlotsInEditor);
         if (box == null) {
             return;
@@ -590,44 +600,130 @@ public final class MoreHudArmorStatusFeature {
             int bgBottom = blockTop + BG_PAD + box.bgMaxY;
             HudEditorBackgroundMask.drawRect(bgLeft, bgTop, bgRight, bgBottom, MoreHudBackgroundColors.armorStatusPixel(bg));
         }
-        DurabilityMode mode = DurabilityMode.fromIndex(ConfigManager.getMoreHudArmorStatusDuraMode());
         int originX = blockLeft + BG_PAD;
         int originY = blockTop + BG_PAD;
-        for (int i = 0; i < box.kinds.length; i++) {
-            ItemStack stack = resolveStackForLayout(mc, box.kinds[i], galleryPreviewStacks, fillEmptySlotsInEditor);
-            if (stack != null) {
-                drawSlot(mc, fr, box.kinds[i], stack, originX + box.slotRelX[i], originY + box.slotRelY[i], mode,
-                        box.layoutMode, box.duraTextW, box.duraRight, anchorX, anchorY, renderScale);
+        float textScale = durabilityTextScale();
+        boolean duraBar = ConfigManager.isMoreHudArmorStatusDurabilityBar();
+        boolean shadow = ConfigManager.isMoreHudArmorStatusShadow();
+        int n = box.count;
+        boolean hasAnyItem = false;
+        boolean hasAnyOverlay = false;
+        boolean hasAnyText = false;
+        for (int i = 0; i < n; i++) {
+            ItemStack stack = box.slotStacks[i];
+            if (stack == null) {
+                continue;
+            }
+            hasAnyItem = true;
+            if (stack.stackSize > 1 || (duraBar && stack.isItemDamaged())) {
+                hasAnyOverlay = true;
+            }
+            if (box.slotDuraScaledW[i] > 0) {
+                hasAnyText = true;
             }
         }
-    }
-
-    private static List<SlotKind> visibleSlots(Minecraft mc) {
-        List<SlotKind> armor = new ArrayList<SlotKind>(4);
-        if (ConfigManager.isMoreHudArmorStatusShowHelmet()) {
-            armor.add(SlotKind.HELMET);
-        }
-        if (ConfigManager.isMoreHudArmorStatusShowChest()) {
-            armor.add(SlotKind.CHEST);
-        }
-        if (ConfigManager.isMoreHudArmorStatusShowLegs()) {
-            armor.add(SlotKind.LEGS);
-        }
-        if (ConfigManager.isMoreHudArmorStatusShowBoots()) {
-            armor.add(SlotKind.BOOTS);
+        if (!hasAnyItem) {
+            return;
         }
 
-        List<SlotKind> out = new ArrayList<SlotKind>(5);
-        int heldPlacement = ConfigManager.getMoreHudArmorStatusHeldPlacement();
-        if (heldPlacement == ConfigManager.MORE_HUD_ARMOR_HELD_ABOVE) {
-            out.add(SlotKind.HELD);
-        }
-        out.addAll(armor);
-        if (heldPlacement == ConfigManager.MORE_HUD_ARMOR_HELD_DOWN) {
-            out.add(SlotKind.HELD);
+        // Pass 1: Render all slot item icons in one shared GUI item lighting batch
+        me.napim.gomod.util.HudGuiItemIcon.beginInventoryHudItemBatch(mc);
+        try {
+            for (int i = 0; i < n; i++) {
+                ItemStack stack = box.slotStacks[i];
+                if (stack == null) {
+                    continue;
+                }
+                int x = originX + box.slotRelX[i];
+                int rowY = originY + box.slotRelY[i];
+                boolean hasText = box.slotDuraScaledW[i] > 0;
+                int itemY = slotItemY(rowY, box.kinds[i], box.layoutMode, fr, hasText, textScale);
+                me.napim.gomod.util.HudGuiItemIcon.drawInventoryHudSlotInBatch(mc, stack, x, itemY, 1.0f, sr);
+            }
+        } finally {
+            me.napim.gomod.util.HudGuiItemIcon.endInventoryHudItemBatch(mc);
         }
 
-        return out;
+        // Pass 2: Render stack count / vanilla durability bar overlays only when needed
+        if (hasAnyOverlay) {
+            if (duraBar) {
+                for (int i = 0; i < n; i++) {
+                    ItemStack stack = box.slotStacks[i];
+                    if (stack == null) {
+                        continue;
+                    }
+                    int count = stack.stackSize;
+                    if (count <= 1 && !stack.isItemDamaged()) {
+                        continue;
+                    }
+                    int x = originX + box.slotRelX[i];
+                    int rowY = originY + box.slotRelY[i];
+                    boolean hasText = box.slotDuraScaledW[i] > 0;
+                    int itemY = slotItemY(rowY, box.kinds[i], box.layoutMode, fr, hasText, textScale);
+                    String amount = count > 1 ? String.valueOf(count) : "";
+                    try {
+                        mc.getRenderItem().renderItemOverlayIntoGUI(fr, stack, x, itemY, amount);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } else {
+                GlStateManager.disableLighting();
+                GlStateManager.disableDepth();
+                GlStateManager.disableBlend();
+                for (int i = 0; i < n; i++) {
+                    ItemStack stack = box.slotStacks[i];
+                    if (stack == null || stack.stackSize <= 1) {
+                        continue;
+                    }
+                    int x = originX + box.slotRelX[i];
+                    int rowY = originY + box.slotRelY[i];
+                    boolean hasText = box.slotDuraScaledW[i] > 0;
+                    int itemY = slotItemY(rowY, box.kinds[i], box.layoutMode, fr, hasText, textScale);
+                    String amount = String.valueOf(stack.stackSize);
+                    fr.drawString(amount, x + 19 - 2 - fr.getStringWidth(amount), itemY + 6 + 3, 0xFFFFFF);
+                }
+                GlStateManager.enableLighting();
+                GlStateManager.enableDepth();
+                GlStateManager.enableBlend();
+                GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+            }
+        }
+
+        // Pass 3: Render all durability strings under a single overlay GL state setup
+        if (hasAnyText) {
+            HudGlState.restoreForOverlayText();
+            GlStateManager.disableDepth();
+            GlStateManager.depthMask(false);
+            try {
+                for (int i = 0; i < n; i++) {
+                    ItemStack stack = box.slotStacks[i];
+                    int sw = box.slotDuraScaledW[i];
+                    if (stack == null || sw <= 0) {
+                        continue;
+                    }
+                    String dura = box.slotDuraText[i];
+                    int x = originX + box.slotRelX[i];
+                    int rowY = originY + box.slotRelY[i];
+                    int color = resolveDuraColor(stack);
+                    float tx = slotTextX(x, sw, box.layoutMode, box.duraRight, box.duraTextW);
+                    float ty = slotTextY(rowY, box.layoutMode, fr, true, textScale);
+                    GlStateManager.pushMatrix();
+                    GlStateManager.translate(tx, ty, 300.0F);
+                    if (textScale != 1.0F) {
+                        GlStateManager.scale(textScale, textScale, 1.0F);
+                    }
+                    if (shadow) {
+                        fr.drawStringWithShadow(dura, 0.0F, 0.0F, color);
+                    } else {
+                        fr.drawString(dura, 0, 0, color);
+                    }
+                    GlStateManager.popMatrix();
+                }
+            } finally {
+                GlStateManager.depthMask(true);
+                GlStateManager.enableDepth();
+            }
+        }
     }
 
     private static ItemStack resolveStack(Minecraft mc, SlotKind kind, boolean galleryPreviewStacks) {
@@ -691,64 +787,6 @@ public final class MoreHudArmorStatusFeature {
         return st;
     }
 
-    private static void drawSlot(Minecraft mc, FontRenderer fr, SlotKind kind, ItemStack stack, int x, int rowY,
-            DurabilityMode mode, LayoutMode layoutMode, int textColW, boolean duraRight, int anchorX, int anchorY,
-            float renderScale) {
-        float textScale = durabilityTextScale();
-        String dura = formatDura(stack, mode);
-        boolean hasText = !dura.isEmpty();
-        int itemY = slotItemY(rowY, kind, layoutMode, fr, hasText, textScale);
-        drawItem(mc, stack, x, itemY, anchorX, anchorY, renderScale);
-        if (!hasText) {
-            return;
-        }
-        int color = resolveDuraColor(stack);
-        int sw = scaledTextWidth(fr.getStringWidth(dura), textScale);
-        float tx = slotTextX(x, sw, layoutMode, duraRight, textColW);
-        float ty = slotTextY(rowY, layoutMode, fr, true, textScale);
-        HudGlState.restoreForOverlayText();
-        GlStateManager.pushMatrix();
-        try {
-            GlStateManager.disableDepth();
-            GlStateManager.depthMask(false);
-            GlStateManager.translate(tx, ty, 300.0F);
-            GlStateManager.scale(textScale, textScale, 1.0F);
-            if (ConfigManager.isMoreHudArmorStatusShadow()) {
-                fr.drawStringWithShadow(dura, 0.0F, 0.0F, color);
-            } else {
-                fr.drawString(dura, 0, 0, color);
-            }
-        } finally {
-            GlStateManager.popMatrix();
-            GlStateManager.depthMask(true);
-            GlStateManager.enableDepth();
-        }
-    }
-
-    /** Renders a 16×16 slot icon without enchant glint (vanilla effect overlay is not used on HUD rows). */
-    private static void drawItem(Minecraft mc, ItemStack stack, int x, int y, int anchorX, int anchorY,
-            float renderScale) {
-        me.napim.gomod.util.HudGuiItemIcon.drawInventoryHudSlot(mc, stack, x, y);
-        int count = stack.stackSize;
-        String amount = count > 1 ? String.valueOf(count) : "";
-        if (ConfigManager.isMoreHudArmorStatusDurabilityBar()) {
-            try {
-                mc.getRenderItem().renderItemOverlayIntoGUI(mc.fontRendererObj, stack, x, y, amount);
-            } catch (Throwable ignored) {
-            }
-        } else if (!amount.isEmpty()) {
-            GlStateManager.disableLighting();
-            GlStateManager.disableDepth();
-            GlStateManager.disableBlend();
-            mc.fontRendererObj.drawString(amount, x + 19 - 2 - mc.fontRendererObj.getStringWidth(amount),
-                    y + 6 + 3, 0xFFFFFF);
-            GlStateManager.enableLighting();
-            GlStateManager.enableDepth();
-            GlStateManager.enableBlend();
-            GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
-        }
-    }
-
     private static String formatDura(ItemStack stack, DurabilityMode mode) {
         if (stack == null || mode == DurabilityMode.NONE || !stack.isItemStackDamageable()) {
             return "";
@@ -761,19 +799,43 @@ public final class MoreHudArmorStatusFeature {
         switch (mode) {
             case REGULAR:
                 return String.valueOf(remaining);
-            case PERCENTAGE: {
-                double pct = (double) remaining / (double) max * 100.0;
-                if (pct >= 100.0) {
-                    return "100%";
-                }
-                return PERCENT_FMT.format(pct) + "%";
-            }
+            case PERCENTAGE:
+                return formatDurabilityPercentage(remaining, max);
             case COMPARED:
                 return remaining + "/" + max;
             case NONE:
             default:
                 return "";
         }
+    }
+
+    static String formatDurabilityPercentage(int remaining, int max) {
+        if (max <= 0) {
+            return "";
+        }
+        if (remaining >= max) {
+            return "100%";
+        }
+        if (remaining <= 0) {
+            return "0.00%";
+        }
+        // Match DecimalFormat("#0.00") half-even rounding of (remaining / (double) max) * 100.0
+        long num = (long) remaining * 10000L;
+        long q = num / max;
+        long rem = num % max;
+        long twiceRem = rem << 1;
+        if (twiceRem > max || (twiceRem == max && (q & 1L) == 1L)) {
+            q++;
+        }
+        long whole = q / 100L;
+        long frac = q % 100L;
+        StringBuilder sb = new StringBuilder(7);
+        sb.append(whole).append('.');
+        if (frac < 10L) {
+            sb.append('0');
+        }
+        sb.append(frac).append('%');
+        return sb.toString();
     }
 
     private static int resolveDuraColor(ItemStack stack) {

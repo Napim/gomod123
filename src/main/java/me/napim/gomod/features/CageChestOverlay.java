@@ -16,6 +16,8 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.tileentity.TileEntityChest;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.BlockPos;
+import net.minecraft.util.EnumChatFormatting;
+import net.minecraft.world.World;
 import me.napim.gomod.util.GameContext;
 import org.lwjgl.opengl.GL11;
 
@@ -25,62 +27,205 @@ import java.util.Set;
 /**
  * Chest overlay helper:
  * - after cages open, chests opened by anyone in that 15s window: red overlay
- * - at deathmatch start, the same open-state window runs for middle chests
- * - after the Blitz Star hidden message, the same open-state window runs again
+ * - at deathmatch start, chests opened after deathmatch starts in that 15s window: red overlay
+ * - after the Blitz Star hidden message, chests opened after the event starts in that 15s window: red overlay
+ *   (chests already left buggy/open beforehand stay unhighlighted unless newly opened)
  * - if our opened chest contains the Blitz Star item, that chest is green
  */
 public final class CageChestOverlay {
-    private static final String BLITZ_STAR_HIDDEN_MESSAGE = "The Blitz Star has been hidden in a random chest!";
+    static final String BLITZ_STAR_HIDDEN_MESSAGE = "The Blitz Star has been hidden in a random chest!";
     private static boolean lastCageSidebar = false;
     private static boolean lastBlitzActive = false;
     private static boolean lastDeathmatchPhase = false;
     private static boolean cagesSeenThisRound = false;
     private static long lastCageSeenMs = 0L;
-    private static long activeUntilMs = 0L;
-    private static long blitzStarActiveUntilMs = 0L;
     private static long lastStateResetWorldTime = 0L;
     private static BlockPos lastInteractedChestPos = null;
     private static long lastInteractedChestPosMs = 0L;
-    private static final long WINDOW_MS = 15_000L;
+    static final long WINDOW_MS = 15_000L;
     private static final long CAGE_RECENT_FALLBACK_MS = 8_000L;
     private static final long CAGE_SEEN_ARMED_MS = 60_000L;
     private static final long CHEST_INTERACTION_TTL_MS = 4_000L;
-    private static final Set<String> openedChestKeys = new HashSet<String>();
-    private static final Set<String> blitzStarChestKeys = new HashSet<String>();
+    private static final ChestOpenState openState = new ChestOpenState();
 
     private CageChestOverlay() {}
 
-    public static void onRightClickBlock(net.minecraft.world.World world, BlockPos pos) {
+    /**
+     * Pure window & chest-open state tracker (exposed package-private for unit tests).
+     * Separates the initial cages-open window from mid-match windows (Blitz Star / Deathmatch)
+     * so chests already left buggy/open before the event do not automatically turn red.
+     */
+    static final class ChestOpenState {
+        private long cageActiveUntilMs = 0L;
+        private long deathmatchActiveUntilMs = 0L;
+        private long blitzStarActiveUntilMs = 0L;
+        private final Set<String> openedChestKeys = new HashSet<String>();
+        private final Set<String> blitzStarChestKeys = new HashSet<String>();
+        private final Set<String> seenClosedInWindowKeys = new HashSet<String>();
+
+        void startCageWindow(long now, long durationMs) {
+            cageActiveUntilMs = now + durationMs;
+            clearMarkedChests();
+        }
+
+        void startDeathmatchWindow(long now, long durationMs) {
+            cageActiveUntilMs = 0L;
+            deathmatchActiveUntilMs = now + durationMs;
+            clearMarkedChests();
+        }
+
+        void startBlitzStarWindow(long now, long durationMs) {
+            cageActiveUntilMs = 0L;
+            blitzStarActiveUntilMs = now + durationMs;
+            clearMarkedChests();
+        }
+
+        void clearMarkedChests() {
+            openedChestKeys.clear();
+            blitzStarChestKeys.clear();
+            seenClosedInWindowKeys.clear();
+        }
+
+        void resetAll() {
+            cageActiveUntilMs = 0L;
+            deathmatchActiveUntilMs = 0L;
+            blitzStarActiveUntilMs = 0L;
+            clearMarkedChests();
+        }
+
+        boolean isCageWindowActive(long now) {
+            return now <= cageActiveUntilMs;
+        }
+
+        boolean isDeathmatchWindowActive(long now) {
+            return now <= deathmatchActiveUntilMs;
+        }
+
+        boolean isBlitzStarWindowActive(long now) {
+            return now <= blitzStarActiveUntilMs;
+        }
+
+        boolean isAnyWindowActive(long now) {
+            return isCageWindowActive(now) || isDeathmatchWindowActive(now) || isBlitzStarWindowActive(now);
+        }
+
+        boolean shouldIgnorePreOpenedChests(long now) {
+            return !isCageWindowActive(now) && (isBlitzStarWindowActive(now) || isDeathmatchWindowActive(now));
+        }
+
+        void markOpenedExplicitly(long now, String chestKey) {
+            if (chestKey != null && isAnyWindowActive(now)) {
+                openedChestKeys.add(chestKey);
+            }
+        }
+
+        void markBlitzStarChest(long now, String chestKey) {
+            if (chestKey != null && isBlitzStarWindowActive(now)) {
+                openedChestKeys.add(chestKey);
+                blitzStarChestKeys.add(chestKey);
+            }
+        }
+
+        boolean observeChestLidState(long now, String chestKey, boolean currentlyOpen) {
+            if (chestKey == null || !isAnyWindowActive(now)) {
+                return false;
+            }
+            if (shouldIgnorePreOpenedChests(now)) {
+                if (!currentlyOpen) {
+                    seenClosedInWindowKeys.add(chestKey);
+                } else if (seenClosedInWindowKeys.contains(chestKey)) {
+                    openedChestKeys.add(chestKey);
+                }
+            } else if (currentlyOpen) {
+                openedChestKeys.add(chestKey);
+            }
+            return openedChestKeys.contains(chestKey);
+        }
+
+        boolean isMarkedOpened(String chestKey) {
+            return chestKey != null && openedChestKeys.contains(chestKey);
+        }
+
+        boolean isMarkedBlitzStar(String chestKey) {
+            return chestKey != null && blitzStarChestKeys.contains(chestKey);
+        }
+    }
+
+    public static void onRightClickBlock(World world, BlockPos pos) {
         if (world == null || pos == null) {
             return;
         }
         try {
             Block b = world.getBlockState(pos).getBlock();
             if (b instanceof BlockChest) {
+                long now = System.currentTimeMillis();
                 lastInteractedChestPos = new BlockPos(pos);
-                lastInteractedChestPosMs = System.currentTimeMillis();
-                if (isOverlayActive()) {
-                    openedChestKeys.add(key(pos));
+                lastInteractedChestPosMs = now;
+                if (isOverlayActive(now)) {
+                    markOpenedChestAt(world, pos, b, now);
                 }
             }
         } catch (Throwable ignored) {
         }
     }
 
+    /**
+     * Called on the Minecraft thread when a fresh server {@code S24PacketBlockAction} reports
+     * a chest being opened ({@code data1 == 1 && data2 > 0}). Detects genuine post-event opens
+     * even for chests that were already visually stuck open before the Blitz Star spawned.
+     */
+    public static void onChestBlockActionOpen(World world, BlockPos pos, Block block, int viewerCount) {
+        if (!ConfigManager.isCageChestOverlayEnabled() || world == null || pos == null
+                || viewerCount <= 0 || !(block instanceof BlockChest)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (!isOverlayActive(now)) {
+            return;
+        }
+        markOpenedChestAt(world, pos, block, now);
+    }
+
     public static void onChatMessage(String raw) {
         if (!ConfigManager.isCageChestOverlayEnabled() || raw == null) {
             return;
         }
-        String message = raw.replaceAll("\\s+", " ").trim();
-        if (!BLITZ_STAR_HIDDEN_MESSAGE.equals(message)) {
+        if (!isBlitzStarHiddenMessage(raw)) {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc == null || !GameContext.isOnHypixel(mc) || !GameContext.isBlitzGameActive(mc)) {
+        if (mc == null) {
             return;
         }
-        blitzStarActiveUntilMs = System.currentTimeMillis() + WINDOW_MS;
-        clearMarkedChests();
+        Runnable startWindow = () -> startBlitzStarWindowIfInBlitz(mc);
+        try {
+            if (mc.isCallingFromMinecraftThread()) {
+                startWindow.run();
+            } else {
+                mc.addScheduledTask(startWindow);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static boolean isBlitzStarHiddenMessage(String raw) {
+        if (raw == null) {
+            return false;
+        }
+        String plain = EnumChatFormatting.getTextWithoutFormattingCodes(raw);
+        if (plain == null) {
+            return false;
+        }
+        String message = plain.replaceAll("\\s+", " ").trim();
+        return BLITZ_STAR_HIDDEN_MESSAGE.equals(message);
+    }
+
+    private static void startBlitzStarWindowIfInBlitz(Minecraft mc) {
+        if (!ConfigManager.isCageChestOverlayEnabled() || mc == null
+                || !GameContext.isOnHypixel(mc) || !GameContext.isBlitzGameActive(mc)) {
+            return;
+        }
+        openState.startBlitzStarWindow(System.currentTimeMillis(), WINDOW_MS);
     }
 
     public static void render(float partialTicks) {
@@ -92,8 +237,9 @@ public final class CageChestOverlay {
             return;
         }
         tickWindowState(mc);
-        markBlitzStarChestFromOpenContainer(mc);
-        if (!isOverlayActive()) {
+        long now = System.currentTimeMillis();
+        markBlitzStarChestFromOpenContainer(mc, now);
+        if (!isOverlayActive(now)) {
             return;
         }
         net.minecraft.entity.Entity cam = mc.getRenderViewEntity();
@@ -131,15 +277,13 @@ public final class CageChestOverlay {
                 if (worldBox == null) {
                     continue;
                 }
-                // Detect chests opened by anyone nearby (not only our own right-click hook).
+                // During mid-match windows (Blitz Star / Deathmatch), only lid transitions from
+                // closed -> open or explicit post-event opens (S24 packet / right-click) turn red.
                 String chestKey = key(pos);
-                if (isChestCurrentlyOpened((TileEntityChest) te)) {
-                    openedChestKeys.add(chestKey);
-                }
-                if (!openedChestKeys.contains(chestKey)) {
+                if (!openState.observeChestLidState(now, chestKey, isChestCurrentlyOpened((TileEntityChest) te))) {
                     continue;
                 }
-                if (blitzStarChestKeys.contains(chestKey)) {
+                if (openState.isMarkedBlitzStar(chestKey)) {
                     drawBox(wr, tess, worldBox, camX, camY, camZ, 0.15f, 1.0f, 0.15f, 1.0f);
                 } else {
                     drawBox(wr, tess, worldBox, camX, camY, camZ, 1.0f, 0.15f, 0.15f, 1.0f);
@@ -167,16 +311,14 @@ public final class CageChestOverlay {
             lastDeathmatchPhase = false;
             cagesSeenThisRound = false;
             lastCageSeenMs = 0L;
-            activeUntilMs = 0L;
-            blitzStarActiveUntilMs = 0L;
             lastInteractedChestPos = null;
             lastInteractedChestPosMs = 0L;
-            clearMarkedChests();
+            openState.resetAll();
             return;
         }
         long worldTime = mc.theWorld.getTotalWorldTime();
         if (worldTime < lastStateResetWorldTime) {
-            clearMarkedChests();
+            openState.clearMarkedChests();
             lastInteractedChestPos = null;
             lastInteractedChestPosMs = 0L;
         }
@@ -192,50 +334,44 @@ public final class CageChestOverlay {
         }
         // Main transition: cages row disappears -> start 15s tracking window.
         if (lastCageSidebar && !cageNow) {
-            activeUntilMs = System.currentTimeMillis() + WINDOW_MS;
-            clearMarkedChests();
-        } else if (!cageNow && activeUntilMs <= now && (now - lastCageSeenMs) <= CAGE_RECENT_FALLBACK_MS) {
+            openState.startCageWindow(now, WINDOW_MS);
+        } else if (!cageNow && !openState.isCageWindowActive(now) && (now - lastCageSeenMs) <= CAGE_RECENT_FALLBACK_MS) {
             // Fallback: if the client missed the exact transition tick (scoreboard flicker),
             // still start the window shortly after the last confirmed cages frame.
-            activeUntilMs = now + WINDOW_MS;
-            clearMarkedChests();
+            openState.startCageWindow(now, WINDOW_MS);
         } else if (!lastBlitzActive && blitzActiveNow && cagesSeenThisRound
                 && (now - lastCageSeenMs) <= CAGE_SEEN_ARMED_MS) {
             // Extra fallback: if scoreboard layout change skips direct cages-row disappearance,
             // start the 15s window when match active starts after a recent cages phase.
-            activeUntilMs = now + WINDOW_MS;
-            clearMarkedChests();
+            openState.startCageWindow(now, WINDOW_MS);
             cagesSeenThisRound = false;
         } else if (!lastDeathmatchPhase && deathmatchNow) {
-            // Deathmatch start: run the same chest overlay window for middle chests.
-            activeUntilMs = now + WINDOW_MS;
-            clearMarkedChests();
+            // Deathmatch start: run the same post-event chest overlay window for middle chests.
+            openState.startDeathmatchWindow(now, WINDOW_MS);
         }
         lastCageSidebar = cageNow;
         lastBlitzActive = blitzActiveNow;
         lastDeathmatchPhase = deathmatchNow;
     }
 
-    private static boolean isOverlayActive() {
-        long now = System.currentTimeMillis();
-        return isCageChestOverlayActive(now) || isBlitzStarOverlayActive(now);
-    }
-
-    private static boolean isCageChestOverlayActive(long now) {
-        return ConfigManager.isCageChestOverlayEnabled() && now <= activeUntilMs;
+    private static boolean isOverlayActive(long now) {
+        return ConfigManager.isCageChestOverlayEnabled() && openState.isAnyWindowActive(now);
     }
 
     private static boolean isBlitzStarOverlayActive(long now) {
-        return ConfigManager.isCageChestOverlayEnabled() && now <= blitzStarActiveUntilMs;
+        return ConfigManager.isCageChestOverlayEnabled() && openState.isBlitzStarWindowActive(now);
     }
 
-    private static void clearMarkedChests() {
-        openedChestKeys.clear();
-        blitzStarChestKeys.clear();
+    private static void markOpenedChestAt(World world, BlockPos pos, Block chestBlock, long now) {
+        openState.markOpenedExplicitly(now, key(pos));
+        BlockPos partner = findDoubleChestPartner(world, pos, chestBlock);
+        if (partner != null) {
+            openState.markOpenedExplicitly(now, key(partner));
+        }
     }
 
-    private static void markBlitzStarChestFromOpenContainer(Minecraft mc) {
-        if (mc == null || !isBlitzStarOverlayActive(System.currentTimeMillis())
+    private static void markBlitzStarChestFromOpenContainer(Minecraft mc, long now) {
+        if (mc == null || !isBlitzStarOverlayActive(now)
                 || !(mc.currentScreen instanceof GuiChest)
                 || mc.thePlayer == null
                 || !(mc.thePlayer.openContainer instanceof ContainerChest)) {
@@ -245,11 +381,11 @@ public final class CageChestOverlay {
         if (lower == null || !containsBlitzStar(lower)) {
             return;
         }
-        BlockPos pos = recentInteractedChestPos();
+        BlockPos pos = recentInteractedChestPos(now);
         if (pos == null) {
             return;
         }
-        markBlitzStarChestAt(mc, pos, lower.getSizeInventory() > 27);
+        markBlitzStarChestAt(mc, pos, lower.getSizeInventory() > 27, now);
     }
 
     private static boolean containsBlitzStar(IInventory inventory) {
@@ -265,37 +401,48 @@ public final class CageChestOverlay {
         return false;
     }
 
-    private static BlockPos recentInteractedChestPos() {
+    private static BlockPos recentInteractedChestPos(long now) {
         if (lastInteractedChestPos == null
-                || System.currentTimeMillis() - lastInteractedChestPosMs > CHEST_INTERACTION_TTL_MS) {
+                || now - lastInteractedChestPosMs > CHEST_INTERACTION_TTL_MS) {
             return null;
         }
         return new BlockPos(lastInteractedChestPos);
     }
 
-    private static void markBlitzStarChestAt(Minecraft mc, BlockPos pos, boolean includeOpenAdjacentChest) {
-        openedChestKeys.add(key(pos));
-        blitzStarChestKeys.add(key(pos));
-        if (!includeOpenAdjacentChest || mc == null || mc.theWorld == null) {
+    private static void markBlitzStarChestAt(Minecraft mc, BlockPos pos, boolean includeDoublePartner, long now) {
+        openState.markBlitzStarChest(now, key(pos));
+        if (!includeDoublePartner || mc == null || mc.theWorld == null) {
             return;
         }
-        markAdjacentOpenChest(mc, pos.add(1, 0, 0));
-        markAdjacentOpenChest(mc, pos.add(-1, 0, 0));
-        markAdjacentOpenChest(mc, pos.add(0, 0, 1));
-        markAdjacentOpenChest(mc, pos.add(0, 0, -1));
-    }
-
-    private static void markAdjacentOpenChest(Minecraft mc, BlockPos pos) {
         try {
-            Block block = mc.theWorld.getBlockState(pos).getBlock();
-            TileEntity te = mc.theWorld.getTileEntity(pos);
-            if (block instanceof BlockChest && te instanceof TileEntityChest
-                    && isChestCurrentlyOpened((TileEntityChest) te)) {
-                openedChestKeys.add(key(pos));
-                blitzStarChestKeys.add(key(pos));
+            Block baseBlock = mc.theWorld.getBlockState(pos).getBlock();
+            BlockPos partner = findDoubleChestPartner(mc.theWorld, pos, baseBlock);
+            if (partner != null) {
+                openState.markBlitzStarChest(now, key(partner));
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static BlockPos findDoubleChestPartner(World world, BlockPos pos, Block chestBlock) {
+        if (world == null || pos == null || !(chestBlock instanceof BlockChest)) {
+            return null;
+        }
+        BlockPos[] neighbors = {
+                pos.add(1, 0, 0),
+                pos.add(-1, 0, 0),
+                pos.add(0, 0, 1),
+                pos.add(0, 0, -1)
+        };
+        for (BlockPos neighbor : neighbors) {
+            try {
+                if (world.getBlockState(neighbor).getBlock() == chestBlock) {
+                    return neighbor;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     private static AxisAlignedBB getChestSelectionBox(Minecraft mc, BlockPos pos) {

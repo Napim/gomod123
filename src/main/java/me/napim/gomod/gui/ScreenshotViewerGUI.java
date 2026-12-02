@@ -67,7 +67,7 @@ public class ScreenshotViewerGUI extends GuiScreen {
             try {
                 File f = IncomingScreenshotManager.saveToSharedScreenshots(screenshot);
                 Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Saved shared screenshot to "
-                        + EnumChatFormatting.AQUA + "gomod/shared_screenshots/" + f.getName());
+                        + EnumChatFormatting.AQUA + mc.mcDataDir.toPath().relativize(f.toPath()));
             } catch (Exception e) {
                 Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED + "Failed to save screenshot: " + e.getMessage());
             }

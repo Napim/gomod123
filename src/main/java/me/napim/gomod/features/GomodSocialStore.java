@@ -64,7 +64,10 @@ public final class GomodSocialStore {
     }
 
     public static void load() {
-        File f = storeFile();
+        load(storeFile());
+    }
+
+    static void load(File f) {
         if (!f.isFile()) {
             return;
         }
@@ -101,7 +104,8 @@ public final class GomodSocialStore {
                         String capeImageBase64 = jsonStr(m, "capeImageBase64");
                         boolean automatic = m.has("automaticCapeAccept") && m.get("automaticCapeAccept").getAsBoolean();
                         list.add(new GomodSocialChat.Message(ts, from, text, kind, server,
-                                capeLabel, capeImageBase64, automatic,jsonStr(m,"emoteAttachment").isEmpty()?jsonStr(m,"fitAttachment"):jsonStr(m,"emoteAttachment")));
+                                capeLabel, capeImageBase64, automatic,jsonStr(m,"emoteAttachment").isEmpty()?jsonStr(m,"fitAttachment"):jsonStr(m,"emoteAttachment"),
+                                jsonStr(m, "screenshotArchiveId")));
                     }
                     if (!list.isEmpty()) {
                         threads.put(e.getKey().toLowerCase(Locale.ROOT), list);
@@ -113,7 +117,10 @@ public final class GomodSocialStore {
     }
 
     public static void save() {
-        File f = storeFile();
+        save(storeFile());
+    }
+
+    static void save(File f) {
         File parent = f.getParentFile();
         if (parent != null && !parent.isDirectory()) {
             parent.mkdirs();
@@ -138,6 +145,7 @@ public final class GomodSocialStore {
                 o.addProperty("from", msg.from);
                 o.addProperty("text", msg.text);
                 o.addProperty("kind", msg.kind);
+                if (!msg.screenshotArchiveId.isEmpty()) o.addProperty("screenshotArchiveId", msg.screenshotArchiveId);
                 if(!msg.fitAttachment.isEmpty())o.addProperty("fitAttachment",msg.fitAttachment);
                 if(!msg.emoteAttachment.isEmpty())o.addProperty("emoteAttachment",msg.emoteAttachment);
                 if (msg.server != null && !msg.server.isEmpty()) {
@@ -461,9 +469,23 @@ public final class GomodSocialStore {
     }
 
     public static synchronized void replaceDirectThreadsFromService(JsonArray dmThreads) {
+        replaceDirectThreadsFromService(dmThreads, ConfigManager::getGomodFriendDisplayName, storeFile());
+    }
+
+    static synchronized void replaceDirectThreadsFromService(JsonArray dmThreads,
+            java.util.function.Function<String, String> displayName, File file) {
+        // Screenshots arrive through the inbox and are absent from the relay's DM history.
+        Map<String, List<GomodSocialChat.Message>> localScreenshots = new LinkedHashMap<>();
         for (String key : new ArrayList<String>(threads.keySet())) {
             if (!GomodSocialPublicChat.THREAD_KEY.equalsIgnoreCase(key)) {
-                threads.remove(key);
+                List<GomodSocialChat.Message> previous = threads.remove(key);
+                if (previous != null) {
+                    for (GomodSocialChat.Message message : new ArrayList<>(previous)) {
+                        if ("screenshot".equalsIgnoreCase(message.kind)) {
+                            localScreenshots.computeIfAbsent(key, ignored -> new ArrayList<>()).add(message);
+                        }
+                    }
+                }
             }
         }
         if (dmThreads != null) {
@@ -508,21 +530,27 @@ public final class GomodSocialStore {
                                 capeLabel, capeImageBase64, automatic,emoteAttachment.isEmpty()?fitAttachment:emoteAttachment));
                     }
                 }
+                String displayKey = friendKey(displayName.apply(peer));
+                List<GomodSocialChat.Message> screenshots = localScreenshots.remove(key);
+                if (!displayKey.equals(key) && localScreenshots.containsKey(displayKey)) {
+                    screenshots = mergeMessages(screenshots, localScreenshots.remove(displayKey));
+                }
+                if (screenshots != null && !screenshots.isEmpty()) {
+                    list = mergeMessages(screenshots, list);
+                }
                 if (!list.isEmpty()) {
                     List<GomodSocialChat.Message> existing = threads.get(key);
-                    if (existing != null && !existing.isEmpty()) {
-                        list = mergeMessages(existing, list);
-                    }
+                    if (existing != null && !existing.isEmpty()) list = mergeMessages(existing, list);
                     threads.put(key, list);
-                    String displayPeer = ConfigManager.getGomodFriendDisplayName(peer);
-                    if (displayPeer != null && !displayPeer.trim().isEmpty()) {
-                        threads.put(friendKey(displayPeer), list);
-                    }
+                    if (!displayKey.isEmpty()) threads.put(displayKey, list);
                 }
             }
         }
+        for (Map.Entry<String, List<GomodSocialChat.Message>> entry : localScreenshots.entrySet()) {
+            threads.put(entry.getKey(), mergeMessages(entry.getValue(), threads.get(entry.getKey())));
+        }
         mergePendingOutgoingLocked();
-        save();
+        save(file);
     }
 
     private static boolean isCapeAcceptanceReceipt(String kind, String text, String capeLabel) {
@@ -549,6 +577,7 @@ public final class GomodSocialStore {
                             &&(!candidate.fitAttachment.isEmpty()&&same(existing.fitAttachment,candidate.fitAttachment)||!candidate.emoteAttachment.isEmpty()&&same(existing.emoteAttachment,candidate.emoteAttachment));
                     if (sameFit || existing != null && candidate != null && existing.ts == candidate.ts
                             && same(existing.from, candidate.from) && same(existing.text, candidate.text)
+                            && same(existing.screenshotArchiveId, candidate.screenshotArchiveId)
                             && (same(existing.kind, candidate.kind)||existing.fitAttachment.isEmpty()&&!candidate.fitAttachment.isEmpty())) {
                         if(!candidate.fitAttachment.isEmpty()||!candidate.emoteAttachment.isEmpty())merged.set(index,candidate);
                         duplicate = true;

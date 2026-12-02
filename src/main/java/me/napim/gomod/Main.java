@@ -50,6 +50,7 @@ public class Main implements ModInitializer {
         System.out.println("Initializing gomod mod!");
         try { ReflectionLogger.installGlobalHandler(); } catch (Throwable var2) { }
         ConfigManager.loadConfig();
+        PlayerQueuer.loadConfig();
         me.napim.gomod.features.GomodAutoUpdater.cleanupStaleCache();
         GomodSocialChat.init();
         ApiKeyManager.loadApiKeys();
@@ -217,6 +218,10 @@ public class Main implements ModInitializer {
             count += registerCommand("disguisesidebardebug", new DisguiseSidebarDebugCommand());
             count += registerCommand("disguiserenameddebug", new DisguiseRenamedItemsDebugCommand());
             count += registerCommand("kitspreview", new KitsPreviewCommand());
+        }
+        if (GomodFixes.isBlitzPregameViewAvailable()) {
+            count += registerCommand("pregameview", new me.napim.gomod.command.PregameViewCommand());
+            count += registerCommand("pgv", new me.napim.gomod.command.PregameViewCommand("pgv"));
         }
         count += registerCommand("fakebreak", new FakeBreakCommand());
         count += registerCommand("reloadblocks", new ReloadBlocksCommand());

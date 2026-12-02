@@ -79,12 +79,12 @@ public final class BarrierVisibility {
         if (!ConfigManager.isBarrierVisibilityEnabled()) {
             return false;
         }
-        if (ConfigManager.isBarrierBlocksShownInCages()) {
-            return true;
-        }
         try {
             Minecraft mc = Minecraft.getMinecraft();
-            if (isCageHideWindowActive(mc)) {
+            if (BlitzPregameView.shouldSuppressBarrierVisibility(mc)) {
+                return false;
+            }
+            if (!ConfigManager.isBarrierBlocksShownInCages() && isCageHideWindowActive(mc)) {
                 return false;
             }
         } catch (Throwable ignored) {

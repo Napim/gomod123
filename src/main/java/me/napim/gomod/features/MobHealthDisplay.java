@@ -67,6 +67,8 @@ public final class MobHealthDisplay {
     private static boolean renderingGuiMobPreview = false;
     private static long activeTargetResolveTick = -1L;
     private static EntityLivingBase activeTargetResolved = null;
+    private static final java.util.List<PotionEffect> SCRATCH_PANEL_EFFECTS = new java.util.ArrayList<PotionEffect>(8);
+    private static final java.util.List<String> SCRATCH_PANEL_EFFECT_LABELS = new java.util.ArrayList<String>(8);
     private static final Set<Integer> worldHealthNametagsRenderedThisFrame = new HashSet<Integer>();
     private static final Set<Integer> worldHealthNametagsForcedThisFrame = new HashSet<Integer>();
     private static long worldHealthNametagFrameBeginAtMs = 0L;
@@ -936,13 +938,22 @@ public final class MobHealthDisplay {
             int hpWidth = mc.fontRendererObj.getStringWidth(hpText);
             int textWidth = Math.max(nameWidth, hpWidth);
             
-            // Get potion effects (fresh from entity each frame, no caching)
-            java.util.List<PotionEffect> effects = new java.util.ArrayList<>();
+            // Collect and format potion effects once (reusing scratch lists)
+            java.util.List<PotionEffect> effects = SCRATCH_PANEL_EFFECTS;
+            java.util.List<String> effectLabels = SCRATCH_PANEL_EFFECT_LABELS;
+            effects.clear();
+            effectLabels.clear();
             if (showEffects) {
                 try {
                     for (PotionEffect effect : mob.getActivePotionEffects()) {
                         if (effect != null && effect.getDuration() > 0) {
                             effects.add(effect);
+                            String effectText = formatPotionEffect(effect);
+                            effectLabels.add(effectText);
+                            int effectWidth = mc.fontRendererObj.getStringWidth(effectText) + 16; // +16 for smaller icon space
+                            if (effectWidth > textWidth) {
+                                textWidth = effectWidth;
+                            }
                         }
                     }
                 } catch (Exception e) {
@@ -950,13 +961,6 @@ public final class MobHealthDisplay {
                 }
             }
             int effectLines = effects.size();
-            
-            // Calculate max width including effects (with icon space)
-            for (PotionEffect effect : effects) {
-                String effectText = formatPotionEffect(effect);
-                int effectWidth = mc.fontRendererObj.getStringWidth(effectText) + 16; // +16 for smaller icon space
-                textWidth = Math.max(textWidth, effectWidth);
-            }
             
             // Calculate panel dimensions based on actual render space needed
             // Mob area width should match where the mob actually renders (centered with padding on both sides)
@@ -1010,22 +1014,27 @@ public final class MobHealthDisplay {
                         textShadow);
                 
                 // Draw potion effects below health with icons
-                if (!effects.isEmpty()) {
+                if (effectLines > 0) {
                     int effectY = textY + mc.fontRendererObj.FONT_HEIGHT * 2 + 4;
-                    for (PotionEffect effect : effects) {
+                    for (int i = 0; i < effectLines; i++) {
+                        PotionEffect effect = effects.get(i);
                         // Draw potion effect icon (smaller size, centered with text)
                         int iconSize = 12; // Smaller icon
                         int iconY = effectY + (mc.fontRendererObj.FONT_HEIGHT - iconSize) / 2; // Center vertically with text
                         drawPotionEffectIcon(mc, effect, textX - 2, iconY, iconSize);
                         
                         // Draw effect text (offset to the right of icon)
-                        String effectText = formatPotionEffect(effect);
+                        String effectText = effectLabels.get(i);
                         HudModuleTextDraw.draw(mc.fontRendererObj, effectText, textX + iconSize + 2, effectY, 0xFFFFFF,
                                 textShadow);
                         effectY += mc.fontRendererObj.FONT_HEIGHT + 2;
                     }
                 }
+                effects.clear();
+                effectLabels.clear();
             } finally {
+                effects.clear();
+                effectLabels.clear();
                 endHudForegroundOverMob();
             }
             HudEditorBackgroundMask.popTransform();
@@ -1412,19 +1421,7 @@ public final class MobHealthDisplay {
             String levelStr = level > 1 ? " " + intToRoman(level) : "";
             
             // Get duration more accurately - round up partial seconds
-            int totalTicks = effect.getDuration();
-            String duration;
-            
-            // Match vanilla 1.8.x "max" duration display (**:**).
-            // Hypixel often uses ~32767 ticks (shows as 27:19 when formatted normally).
-            if (totalTicks > 32147) {
-                duration = "**:**";
-            } else {
-                int totalSeconds = (totalTicks + 19) / 20; // Round up to nearest second
-                int minutes = totalSeconds / 60;
-                int remainingSeconds = totalSeconds % 60;
-                duration = String.format("%d:%02d", minutes, remainingSeconds);
-            }
+            String duration = formatMobEffectDuration(effect.getDuration());
             
             // Color code based on effect type
             EnumChatFormatting color = potion.isBadEffect() ? 
@@ -1435,6 +1432,25 @@ public final class MobHealthDisplay {
         } catch (Throwable e) {
             return EnumChatFormatting.GRAY + "Effect";
         }
+    }
+
+    static String formatMobEffectDuration(int totalTicks) {
+        if (totalTicks > 32147) {
+            return "**:**";
+        }
+        if (totalTicks < 0) {
+            totalTicks = 0;
+        }
+        int totalSeconds = (totalTicks + 19) / 20;
+        int minutes = totalSeconds / 60;
+        int remainingSeconds = totalSeconds % 60;
+        StringBuilder sb = new StringBuilder(6);
+        sb.append(minutes).append(':');
+        if (remainingSeconds < 10) {
+            sb.append('0');
+        }
+        sb.append(remainingSeconds);
+        return sb.toString();
     }
     
     /**

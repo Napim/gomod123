@@ -82,7 +82,7 @@ public final class IncomingScreenshotManager {
         return stem + ext;
     }
 
-    private static String sanitizeSenderTag(String sender) {
+    static String sanitizeSenderTag(String sender) {
         if (sender == null) {
             return "friend";
         }
@@ -149,13 +149,15 @@ public final class IncomingScreenshotManager {
 
             final IncomingScreenshot screenshot = new IncomingScreenshot(sender, fileName, mimeType, bytes, ts);
             registerLatestIncomingForChatClick(screenshot);
-            String savedName = screenshot.fileName;
+            String savedName = "";
             try {
                 File saved = saveToSharedScreenshots(screenshot);
                 if (saved != null) {
                     savedName = saved.getName();
                 }
-            } catch (Exception ignored) {
+            } catch (Exception saveFailure) {
+                Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW
+                        + "GoMod could not save the received screenshot for the conversation.");
             }
             GomodSocialChat.handleIncomingScreenshot(sender, ts, savedName);
             Minecraft mc = Minecraft.getMinecraft();
@@ -206,30 +208,29 @@ public final class IncomingScreenshotManager {
         if (mc == null || mc.mcDataDir == null) {
             throw new IllegalStateException("minecraft data dir unavailable");
         }
-        File dir = new File(new File(mc.mcDataDir, "gomod123"), "shared_screenshots");
-        if (!dir.exists() && !dir.mkdirs()) {
-            throw new IllegalStateException("could not create " + dir.getAbsolutePath());
-        }
+        File shared = PlayerScreenshotFiles.getSharedScreenshotsDir(mc);
+        File dir = PlayerScreenshotFiles.senderDirectory(shared, screenshot.sender);
+        verifyPathInsideDirectory(dir, shared, shared.toPath().toAbsolutePath().normalize());
+        Files.createDirectories(dir.toPath());
         Path normalizedDir = dir.toPath().toAbsolutePath().normalize();
-
         String safeName = sanitizeFileName(screenshot.fileName);
         String senderTag = sanitizeSenderTag(screenshot.sender);
-        File out = new File(dir, senderTag + "_" + safeName);
-        verifyPathInsideDirectory(out, dir, normalizedDir);
-
         int dot = safeName.lastIndexOf('.');
         String base = dot > 0 ? safeName.substring(0, dot) : safeName;
         String ext = dot > 0 ? safeName.substring(dot) : ".png";
-
-        int i = 1;
-        while (out.exists()) {
-            out = new File(dir, senderTag + "_" + base + "_" + i + ext);
+        for (int i = 0; ; i++) {
+            String name = senderTag + "_" + base + (i == 0 ? "" : "_" + i) + ext;
+            // Keep historical filename-only messages pointing to the original flat file.
+            if (new File(shared, name).exists()) continue;
+            File out = new File(dir, name);
             verifyPathInsideDirectory(out, dir, normalizedDir);
-            i++;
+            try {
+                Files.write(out.toPath(), screenshot.bytes, java.nio.file.StandardOpenOption.CREATE_NEW);
+                return out;
+            } catch (java.nio.file.FileAlreadyExistsException collision) {
+                // Another receiver or a manual save used this name.
+            }
         }
-
-        Files.write(out.toPath(), screenshot.bytes);
-        return out;
     }
 
     private static void verifyPathInsideDirectory(File candidate, File dir, Path normalizedDir) throws Exception {

@@ -135,7 +135,9 @@
     "SlotMixin",
     "GuiContainerMixin",
     "GuiInventorySelfOpacityMixin",
-    "GuiScreenInvoker"
+    "GuiScreenInvoker",
+    "BlitzPregameViewEntityRendererMixin",
+    "BlitzPregameViewRenderGlobalMixin"
   ],
   "required": false
 }

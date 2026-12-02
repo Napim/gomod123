@@ -1,8 +1,10 @@
 package me.napim.gomod.features;
 
+import me.napim.gomod.shareinv.ShareInvManager;
 import me.napim.gomod.util.GameContext;
 import me.napim.gomod.util.HudGlState;
 import me.napim.gomod.util.InventoryQolOverlay;
+import me.napim.gomod.util.SidebarSnapshot;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.inventory.GuiChest;
@@ -140,6 +142,20 @@ public final class UselessItemOverlay {
     private static boolean invGuiSnapGulchMap;
     private static boolean invGuiSnapCitadelMap;
     private static boolean invGuiSnapTrollPreKitPendingWitchEgg;
+
+    /** Per-snapshot remote ShareInv evaluation cache (avoids O(N^2) work 60+ times/sec). */
+    private static final int[] REMOTE_LEVELS_CACHE = new int[40];
+    private static final ItemStack[] REMOTE_EVAL_VIEW_40 = new ItemStack[40];
+    private static ItemStack[] cachedRemoteRef;
+    private static long cachedRemoteVersion = Long.MIN_VALUE;
+    private static int cachedRemoteWorldId = Integer.MIN_VALUE;
+    private static long cachedRemoteFallbackTick = Long.MIN_VALUE;
+    private static long cachedRemoteSidebarRev = Long.MIN_VALUE;
+    private static int cachedRemoteSelectedHotbar = Integer.MIN_VALUE;
+    private static boolean cachedRemoteMountKit;
+    private static int cachedRemoteConfigMask;
+    private static boolean cachedRemoteHasAny;
+    private static boolean cachedRemoteValid;
 
     public static void clearInventoryGuiEvalSnapshot() {
         invGuiEvalSnapshotActive = false;
@@ -495,8 +511,8 @@ public final class UselessItemOverlay {
         if (mc == null || mc.thePlayer == null) {
             return;
         }
-        ItemStack stack = remoteLike[slotIndex];
-        int level = levelForRemote(stack, slotIndex, remoteLike, mc);
+        int[] levels = getCachedRemoteSlotLevels(remoteLike, mc);
+        int level = (levels != null && slotIndex < levels.length) ? levels[slotIndex] : 0;
         if (level == 0) {
             return;
         }
@@ -505,6 +521,13 @@ public final class UselessItemOverlay {
             drawSlotOverlay(0, 0, level);
         } finally {
             popHotbarUnderlayGlState();
+        }
+    }
+
+    /** Draw a cached useless-item tint in the caller's already-prepared underlay GL state. */
+    public static void drawSlotOverlayInCurrentContext(int x, int y, int level) {
+        if (level != 0) {
+            drawSlotOverlay(x, y, level);
         }
     }
 
@@ -518,8 +541,8 @@ public final class UselessItemOverlay {
         if (mc == null || mc.thePlayer == null) {
             return;
         }
-        ItemStack stack = remoteLike[slotIndex];
-        int level = levelForRemote(stack, slotIndex, remoteLike, mc);
+        int[] levels = getCachedRemoteSlotLevels(remoteLike, mc);
+        int level = (levels != null && slotIndex < levels.length) ? levels[slotIndex] : 0;
         if (level == 0) {
             return;
         }
@@ -862,16 +885,102 @@ public final class UselessItemOverlay {
         return evaluate(stack, slotIndex, view, mc, player.inventory, trace);
     }
 
-    private static int levelForRemote(ItemStack stack, int slotIndex, ItemStack[] remote, Minecraft mc) {
-        if (stack == null || stack.getItem() == null) {
-            return 0;
+    private static int computeRemoteConfigMask() {
+        int mask = 0;
+        if (ConfigManager.isUselessItemOverlayForceEverywhere()) mask |= 1;
+        if (ConfigManager.isUselessAlwaysRedWheat()) mask |= 1 << 1;
+        if (ConfigManager.isUselessAlwaysRedSharpnessFish()) mask |= 1 << 2;
+        if (ConfigManager.isUselessAlwaysRedCake()) mask |= 1 << 3;
+        if (ConfigManager.isUselessAlwaysRedMinecart()) mask |= 1 << 4;
+        if (ConfigManager.isUselessAlwaysRedChestMinecart()) mask |= 1 << 5;
+        if (ConfigManager.isUselessAlwaysRedRail()) mask |= 1 << 6;
+        if (ConfigManager.isUselessAlwaysRedBowl()) mask |= 1 << 7;
+        if (ConfigManager.isUselessAlwaysRedRose()) mask |= 1 << 8;
+        if ("IRON".equals(ConfigManager.getUselessMeleeIronVsStoneSharpRed())) mask |= 1 << 9;
+        if ("DIAMOND".equals(ConfigManager.getUselessMeleeDiamondVsIronSharpRed())) mask |= 1 << 10;
+        if ("STONE".equals(ConfigManager.getUselessMeleeStoneVsGoldWoodSharpRed())) mask |= 1 << 11;
+        return mask;
+    }
+
+    /**
+     * Evaluates and caches useless-item overlay levels for all 40 remote ShareInv slots.
+     * Returns {@code null} when overlays are inactive or all remote slots have level 0.
+     */
+    public static int[] getCachedRemoteSlotLevels(ItemStack[] remote, Minecraft mc) {
+        if (!enabled || remote == null || mc == null || mc.theWorld == null || mc.thePlayer == null) {
+            cachedRemoteValid = false;
+            return null;
         }
-        if (!isBlitzUselessOverlayContext(mc)) {
-            return 0;
+        if (!isOverlayActiveInContext(mc)) {
+            cachedRemoteValid = false;
+            return null;
         }
-        ItemStack[] view = new ItemStack[40];
-        System.arraycopy(remote, 0, view, 0, Math.min(40, remote.length));
-        return evaluate(stack, slotIndex, view, mc, null);
+        long remoteVersion = ShareInvManager.getRemoteSlotsVersion();
+        int worldId = System.identityHashCode(mc.theWorld);
+        Scoreboard scoreboard = mc.theWorld.getScoreboard();
+        long sidebarRev = SidebarSnapshot.revision(scoreboard);
+        long fallbackTick = (scoreboard instanceof SidebarSnapshot.Access) ? 0L : mc.theWorld.getTotalWorldTime();
+        int selectedHotbar = mc.thePlayer.inventory != null ? mc.thePlayer.inventory.currentItem : -1;
+        boolean mountKit = KillCounter.isLocalPlayerHorsetamerOrDonkeytamerKit();
+        int configMask = computeRemoteConfigMask();
+
+        if (cachedRemoteValid
+                && cachedRemoteRef == remote
+                && cachedRemoteVersion == remoteVersion
+                && cachedRemoteWorldId == worldId
+                && cachedRemoteSidebarRev == sidebarRev
+                && cachedRemoteFallbackTick == fallbackTick
+                && cachedRemoteSelectedHotbar == selectedHotbar
+                && cachedRemoteMountKit == mountKit
+                && cachedRemoteConfigMask == configMask) {
+            return cachedRemoteHasAny ? REMOTE_LEVELS_CACHE : null;
+        }
+
+        ItemStack[] view;
+        if (remote.length == 40) {
+            view = remote;
+        } else {
+            Arrays.fill(REMOTE_EVAL_VIEW_40, null);
+            System.arraycopy(remote, 0, REMOTE_EVAL_VIEW_40, 0, Math.min(40, remote.length));
+            view = REMOTE_EVAL_VIEW_40;
+        }
+
+        Arrays.fill(REMOTE_LEVELS_CACHE, 0);
+        boolean any = false;
+        boolean ownSnapshot = !invGuiEvalSnapshotActive;
+        if (ownSnapshot) {
+            beginInventoryGuiEvalSnapshot(mc);
+        }
+        try {
+            int limit = Math.min(40, remote.length);
+            for (int i = 0; i < limit; i++) {
+                ItemStack stack = view[i];
+                if (stack == null || stack.getItem() == null) {
+                    continue;
+                }
+                int level = evaluate(stack, i, view, mc, null);
+                REMOTE_LEVELS_CACHE[i] = level;
+                if (level != 0) {
+                    any = true;
+                }
+            }
+        } finally {
+            if (ownSnapshot) {
+                clearInventoryGuiEvalSnapshot();
+            }
+        }
+
+        cachedRemoteRef = remote;
+        cachedRemoteVersion = remoteVersion;
+        cachedRemoteWorldId = worldId;
+        cachedRemoteFallbackTick = fallbackTick;
+        cachedRemoteSidebarRev = sidebarRev;
+        cachedRemoteSelectedHotbar = selectedHotbar;
+        cachedRemoteMountKit = mountKit;
+        cachedRemoteConfigMask = configMask;
+        cachedRemoteHasAny = any;
+        cachedRemoteValid = true;
+        return any ? REMOTE_LEVELS_CACHE : null;
     }
 
     /** Vanilla player GUI: {@link InventoryPlayer#getStackInSlot} 36–39 = boots → helmet. */

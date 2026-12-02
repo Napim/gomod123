@@ -1101,8 +1101,17 @@ public final class LeaderboardGUI extends GuiScreen implements GoStatsLeaderboar
     }
 
     private void resetAndFetch() {
+        resetAndFetch(false);
+    }
+
+    private void resetAndFetch(boolean forceRevalidate) {
         clearSuggestions();
+        GoStatsLeaderboardClient.cancelPendingPageRequests();
         requestGeneration++;
+        if (forceRevalidate && !players.isEmpty() && !isJumpSearch()) {
+            revalidateCurrentView();
+            return;
+        }
         loading = false;
         pageLoadingDirection = "";
         players.clear();
@@ -1115,13 +1124,135 @@ public final class LeaderboardGUI extends GuiScreen implements GoStatsLeaderboar
         scrollOffset = 0;
         loadError = null;
         loadErrorScrollOffset = 0;
-        fetchNextPage();
+        fetchNextPage(forceRevalidate);
+    }
+
+    private void revalidateCurrentView() {
+        final int generation = requestGeneration;
+        final boolean nameAnchor = isIgnSuggestionQuery(appliedSearch);
+        final int requestedOffset = nameAnchor ? 0 : Math.max(0, loadedStartOffset);
+        final int requestedLimit = nameAnchor
+                ? Math.min(INITIAL_ANCHOR_PAGE_SIZE, currentPageSize())
+                : currentPageSize();
+        loading = true;
+        pageLoadingDirection = "";
+        loadError = null;
+        loadErrorScrollOffset = 0;
+        layoutControls();
+        GoStatsLeaderboardClient.Callback callback = new GoStatsLeaderboardClient.Callback() {
+            @Override
+            public void onComplete(final GoStatsLeaderboardClient.Page page, final String error) {
+                Minecraft minecraft = Minecraft.getMinecraft();
+                if (minecraft == null) return;
+                minecraft.addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (generation != requestGeneration) return;
+                        loading = false;
+                        pageLoadingDirection = "";
+                        if (error != null) {
+                            refreshStatus = "Could not refresh leaderboard: " + error;
+                            layoutControls();
+                            return;
+                        }
+                        if (page != null && page.notModified) {
+                            refreshStatus = "Leaderboard is already up to date.";
+                            layoutControls();
+                            return;
+                        }
+                        players.clear();
+                        seenUuids.clear();
+                        searchHighlightUuid = "";
+                        searchWindowLoaded = false;
+                        totalPlayers = 0;
+                        nextOffset = 0;
+                        loadedStartOffset = 0;
+                        scrollOffset = 0;
+                        applyLoadedPage(page, requestedOffset, false);
+                        refreshStatus = "";
+                        layoutControls();
+                        maybeLoadMore();
+                    }
+                });
+            }
+        };
+        if (nameAnchor) {
+            GoStatsLeaderboardClient.fetchPageAroundName(currentScope(), currentMetric(),
+                    kitForCurrentQuery(), appliedSearch, requestedLimit, currentKitFilters(), true, callback);
+        } else {
+            GoStatsLeaderboardClient.fetchPage(requestedOffset, currentScope(), currentMetric(),
+                    kitForCurrentQuery(), searchWindowLoaded ? "" : appliedSearch, requestedLimit,
+                    currentKitFilters(), true, callback);
+        }
+    }
+
+    private void applyLoadedPage(GoStatsLeaderboardClient.Page page, int requestedOffset,
+                                 boolean preserveScroll) {
+        if (page == null) return;
+        loadError = null;
+        loadErrorScrollOffset = 0;
+        totalPlayers = Math.max(0, page.total);
+        if (requestedOffset == 0) {
+            searchWindowLoaded = isJumpSearch() || page.searchAnchorUuid != null;
+        }
+        if (players.isEmpty() && requestedOffset == 0) {
+            loadedStartOffset = page.offset;
+        }
+        if (page.searchAnchorUuid != null) {
+            searchHighlightUuid = page.searchAnchorUuid;
+        }
+        int before = nextOffset;
+        for (GoStatsLeaderboardClient.Player player : page.players) {
+            player = restoreRetainedRefreshPresence(player);
+            String key = player.uuid == null || player.uuid.isEmpty()
+                    ? player.username.toLowerCase(Locale.ROOT)
+                    : normalizeLeaderboardUuid(player.uuid);
+            if (seenUuids.add(key)) players.add(player);
+        }
+        nextOffset = page.offset + page.players.size();
+        if (nextOffset <= before && nextOffset < totalPlayers) {
+            nextOffset = Math.min(totalPlayers, before + currentPageSize());
+        }
+        if (!preserveScroll && page.searchAnchorUuid != null) {
+            int matchIndex = indexOfPlayer(page.searchAnchorUuid);
+            if (matchIndex >= 0) {
+                scrollOffset = Math.max(0, matchIndex - visibleRows / 2);
+            }
+        }
     }
 
     private void fetchNextPage() {
+        fetchNextPage(false);
+    }
+
+    private void fetchNextPage(boolean forceRevalidate) {
         if (loading || nextOffset > 0 && nextOffset >= totalPlayers) return;
         final int generation = requestGeneration;
         final int requestedOffset = nextOffset;
+        final boolean jumpSearch = isJumpSearch() && requestedOffset == 0;
+        final boolean nameAnchor = !jumpSearch && requestedOffset == 0 && isIgnSuggestionQuery(appliedSearch);
+        final int requestedLimit = nameAnchor
+                ? Math.min(INITIAL_ANCHOR_PAGE_SIZE, currentPageSize())
+                : currentPageSize();
+        final String querySearch = nameAnchor ? "" : (searchWindowLoaded ? "" : appliedSearch);
+        final String queryAnchor = nameAnchor ? appliedSearch : "";
+
+        if (!forceRevalidate && !jumpSearch) {
+            GoStatsLeaderboardClient.CachedPageLookup cached = GoStatsLeaderboardClient.peekCachedPage(
+                    requestedOffset, currentScope(), currentMetric(), kitForCurrentQuery(),
+                    querySearch, requestedLimit, currentKitFilters(), queryAnchor);
+            if (cached != null && cached.page != null) {
+                applyLoadedPage(cached.page, requestedOffset, false);
+                layoutControls();
+                if (!cached.fresh && requestedOffset == 0) {
+                    scheduleBackgroundRevalidation(generation, requestedOffset, requestedLimit,
+                            nameAnchor, querySearch, cached.page.players.size());
+                }
+                maybeLoadMore();
+                return;
+            }
+        }
+
         loading = true;
         pageLoadingDirection = requestedOffset > 0 ? "below" : "";
         layoutControls();
@@ -1142,53 +1273,61 @@ public final class LeaderboardGUI extends GuiScreen implements GoStatsLeaderboar
                                     layoutControls();
                                     return;
                                 }
-                                loadError = null;
-                                loadErrorScrollOffset = 0;
-                                totalPlayers = Math.max(0, page.total);
-                                if (requestedOffset == 0) {
-                                    searchWindowLoaded = isJumpSearch() || page.searchAnchorUuid != null;
-                                }
-                                if (players.isEmpty() && requestedOffset == 0) {
-                                    loadedStartOffset = page.offset;
-                                }
-                                if (page.searchAnchorUuid != null) {
-                                    searchHighlightUuid = page.searchAnchorUuid;
-                                }
-                                int before = nextOffset;
-                                for (GoStatsLeaderboardClient.Player player : page.players) {
-                                    player = restoreRetainedRefreshPresence(player);
-                                    String key = player.uuid == null || player.uuid.isEmpty()
-                                            ? player.username.toLowerCase(Locale.ROOT)
-                                            : normalizeLeaderboardUuid(player.uuid);
-                                    if (seenUuids.add(key)) players.add(player);
-                                }
-                                nextOffset = page.offset + page.players.size();
-                                if (nextOffset <= before && nextOffset < totalPlayers) {
-                                    nextOffset = Math.min(totalPlayers, before + currentPageSize());
-                                }
-                                if (page.searchAnchorUuid != null) {
-                                    int matchIndex = indexOfPlayer(page.searchAnchorUuid);
-                                    if (matchIndex >= 0) {
-                                        scrollOffset = Math.max(0, matchIndex - visibleRows / 2);
-                                    }
-                                }
+                                applyLoadedPage(page, requestedOffset, false);
                                 layoutControls();
                                 maybeLoadMore();
                             }
                         });
                     }
                 };
-        if (isJumpSearch() && requestedOffset == 0) {
+        if (jumpSearch) {
             GoStatsLeaderboardClient.fetchPageAroundSearch(currentScope(), currentMetric(),
                     kitForCurrentQuery(), appliedSearch, currentPageSize(), currentKitFilters(), callback);
-        } else if (requestedOffset == 0 && isIgnSuggestionQuery(appliedSearch)) {
+        } else if (nameAnchor) {
             GoStatsLeaderboardClient.fetchPageAroundName(currentScope(), currentMetric(),
-                    kitForCurrentQuery(), appliedSearch,
-                    Math.min(INITIAL_ANCHOR_PAGE_SIZE, currentPageSize()), currentKitFilters(), callback);
+                    kitForCurrentQuery(), appliedSearch, requestedLimit, currentKitFilters(),
+                    forceRevalidate, callback);
         } else {
             GoStatsLeaderboardClient.fetchPage(requestedOffset, currentScope(), currentMetric(),
-                    kitForCurrentQuery(), searchWindowLoaded ? "" : appliedSearch, currentPageSize(),
-                    currentKitFilters(), callback);
+                    kitForCurrentQuery(), querySearch, requestedLimit,
+                    currentKitFilters(), forceRevalidate, callback);
+        }
+    }
+
+    private void scheduleBackgroundRevalidation(final int generation, final int requestedOffset,
+                                                final int requestedLimit, final boolean nameAnchor,
+                                                final String querySearch, final int cachedPageSize) {
+        GoStatsLeaderboardClient.Callback callback = new GoStatsLeaderboardClient.Callback() {
+            @Override
+            public void onComplete(final GoStatsLeaderboardClient.Page page, final String error) {
+                if (error != null || page == null || page.notModified) return;
+                Minecraft minecraft = Minecraft.getMinecraft();
+                if (minecraft == null) return;
+                minecraft.addScheduledTask(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (generation != requestGeneration || loading || top350Refreshing) return;
+                        if (players.size() > Math.max(cachedPageSize, requestedLimit)) return;
+                        int savedScroll = scrollOffset;
+                        players.clear();
+                        seenUuids.clear();
+                        nextOffset = 0;
+                        loadedStartOffset = 0;
+                        applyLoadedPage(page, requestedOffset, true);
+                        scrollOffset = savedScroll;
+                        clampScroll();
+                        layoutControls();
+                    }
+                });
+            }
+        };
+        if (nameAnchor) {
+            GoStatsLeaderboardClient.fetchPageAroundName(currentScope(), currentMetric(),
+                    kitForCurrentQuery(), appliedSearch, requestedLimit, currentKitFilters(), true, callback);
+        } else {
+            GoStatsLeaderboardClient.fetchPage(requestedOffset, currentScope(), currentMetric(),
+                    kitForCurrentQuery(), querySearch, requestedLimit,
+                    currentKitFilters(), true, callback);
         }
     }
 
@@ -1450,7 +1589,7 @@ public final class LeaderboardGUI extends GuiScreen implements GoStatsLeaderboar
                 startTop350Refresh();
             }
         } else if (button.id == ID_REFRESH && !loading && !top350Refreshing) {
-            resetAndFetch();
+            resetAndFetch(true);
         } else if ((button.id == ID_SCOPE || button.id == ID_SORT
                 || button.id == ID_PAGE_SIZE || button.id == ID_KIT
                 ) && !top350Refreshing) {
@@ -1650,6 +1789,7 @@ public final class LeaderboardGUI extends GuiScreen implements GoStatsLeaderboar
         String uuid = normalizeLeaderboardUuid(previous.uuid);
         batchRefreshStartedAt.remove(uuid);
         if (error == null && updated != null) {
+            GoStatsLeaderboardClient.invalidatePageCache();
             top350Updated++;
             if (!uuid.isEmpty()) rememberRefreshedPresence(updated);
             batchRefreshFailedAt.remove(uuid);
@@ -4423,6 +4563,7 @@ public final class LeaderboardGUI extends GuiScreen implements GoStatsLeaderboar
                                  GoStatsLeaderboardClient.Player refreshed) {
         int index = indexOfPlayer(previous.uuid);
         if (index < 0) return -1;
+        GoStatsLeaderboardClient.invalidatePageCache();
         rememberDisplayedStatChanges(previous, refreshed);
         rememberRefreshedPresence(refreshed);
         int firstLoadedRank = players.isEmpty() ? 1 : players.get(0).rank;

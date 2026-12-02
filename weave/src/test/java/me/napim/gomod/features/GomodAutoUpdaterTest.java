@@ -119,6 +119,44 @@ public class GomodAutoUpdaterTest {
     }
 
     @Test
+    public void occupiedDestinationPreservesOriginalJarAndExistingDestination() throws Exception {
+        File mods = tempDir.newFolder("mods");
+        File old = new File(mods, "old.jar");
+        File target = new File(mods, "new.jar");
+        File staged = tempDir.newFile("staged.jar");
+        writeFakeGomodJar(old, "1");
+        writeFakeGomodJar(target, "other");
+        writeFakeGomodJar(staged, "2");
+        String oldSha = GomodUpdateSwapper.sha256Hex(old);
+        String targetSha = GomodUpdateSwapper.sha256Hex(target);
+        assertFalse(GomodUpdateSwapper.performSwap(old, target, staged, GomodUpdateSwapper.sha256Hex(staged), 0, 25));
+        assertEquals(oldSha, GomodUpdateSwapper.sha256Hex(old));
+        assertEquals(targetSha, GomodUpdateSwapper.sha256Hex(target));
+    }
+
+    @Test
+    public void startupOnlyCleansCompletedUpdateTransactions() throws Exception {
+        File updates = tempDir.newFolder("updates");
+        File legacy = new File(updates, "legacy.jar");
+        Files.write(legacy.toPath(), new byte[]{1});
+        for (String id : new String[] {"pending-active", "pending-failed", "pending-complete"}) {
+            File dir = new File(updates, id);
+            Files.createDirectory(dir.toPath());
+            Files.write(new File(dir, "new.jar").toPath(), new byte[]{1});
+            if (!id.equals("pending-active")) {
+                String status = id.equals("pending-complete") ? "OK" : "FAILED";
+                Files.write(new File(dir, "last-swap.txt").toPath(),
+                        (status + " old=old.jar new=new.jar").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        GomodAutoUpdater.cleanupStaleCache(updates);
+        assertTrue(legacy.isFile());
+        assertTrue(new File(updates, "pending-active/new.jar").isFile());
+        assertTrue(new File(updates, "pending-failed/new.jar").isFile());
+        assertFalse(new File(updates, "pending-complete").exists());
+    }
+
+    @Test
     public void swapperReplacesOldJarWithoutLeavingDuplicates() throws Exception {
         File modsDir = tempDir.newFolder("mods");
         File updatesDir = tempDir.newFolder("updates");

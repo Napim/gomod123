@@ -458,7 +458,8 @@ public abstract class GuiIngameMixin {
                 return keLine;
             }
         }
-        if (gomod$keSidebarSpacerPlayerName != null) {
+        // A scoreboard mutation already supplies the KE row to every renderer, including this redirect.
+        if (BlitzFlameKillEffectTracker.isSidebarRealRowRewriteActive()) {
             return line;
         }
         return BlitzFlameKillEffectTracker.mergeKillEffectSuffixIntoSidebarKitLine(line);
@@ -497,9 +498,11 @@ public abstract class GuiIngameMixin {
     @Inject(method = {"renderScoreboard", "func_180475_a"}, at = @At("HEAD"), cancellable = true)
     private void gomod$beginDisguiseSidebarRender(ScoreObjective objective, ScaledResolution sr, CallbackInfo ci) {
         BlitzFlameKillEffectTracker.beginSidebarScoreboardRenderPass();
-        boolean liveRowMutation = me.napim.gomod.features.SidebarKeScoreboardMutator.isSidebarRowMutationActive();
-        gomod$keSidebarSpacerPlayerName = liveRowMutation ? null : gomod$findKeSidebarSpacerPlayerName(objective);
-        BlitzFlameKillEffectTracker.setSidebarRealRowRewriteActive(liveRowMutation || gomod$keSidebarSpacerPlayerName != null);
+        boolean hasKeRow = ConfigManager.isSidebarKillEffectLineEnabled()
+                && ConfigManager.isHideScoreboardValuesEnabled()
+                && BlitzFlameKillEffectTracker.sidebarAlreadyProvidesKillEffect(objective);
+        gomod$keSidebarSpacerPlayerName = hasKeRow ? null : gomod$findKeSidebarSpacerPlayerName(objective);
+        BlitzFlameKillEffectTracker.setSidebarRealRowRewriteActive(hasKeRow || gomod$keSidebarSpacerPlayerName != null);
         gomod$sidebarScaledWidthForKe = sr != null ? sr.getScaledWidth() : -1;
         if (LocalDisguise.shouldDeferScoreboardDuringDisguiseLoad()) {
             ci.cancel();
@@ -507,12 +510,12 @@ public abstract class GuiIngameMixin {
         }
         LocalDisguise.beginSidebarRender(objective);
         boolean syntheticBlitzHourRow = SidebarBlitzHourReminder.shouldRenderSyntheticSidebarLine(Minecraft.getMinecraft());
-        if (((!liveRowMutation && gomod$keSidebarSpacerPlayerName == null) || syntheticBlitzHourRow)
-                && gomod$renderSidebarWithInjectedKeRow(objective, sr)) {
+        if (((!hasKeRow && gomod$keSidebarSpacerPlayerName == null) || syntheticBlitzHourRow)
+                && gomod$renderSidebarWithInjectedKeRow(objective, sr, hasKeRow)) {
             LocalDisguise.endSidebarRender();
             gomod$sidebarScaledWidthForKe = -1;
             gomod$keSidebarSpacerPlayerName = null;
-            BlitzFlameKillEffectTracker.setSidebarRealRowRewriteActive(false);
+            BlitzFlameKillEffectTracker.setSidebarRealRowRewriteActive(hasKeRow);
             ci.cancel();
             return;
         }
@@ -743,7 +746,8 @@ public abstract class GuiIngameMixin {
     }
 
     @Unique
-    private boolean gomod$renderSidebarWithInjectedKeRow(ScoreObjective objective, ScaledResolution sr) {
+    private boolean gomod$renderSidebarWithInjectedKeRow(ScoreObjective objective, ScaledResolution sr,
+            boolean hasKeRow) {
         // Lunar has its own scoreboard renderer in addition to GuiIngame's vanilla path. Painting a complete
         // fallback sidebar here therefore produces two sidebars whenever KE/Blitz Hour has no mutable anchor
         // (most visibly in the Blitz waiting-room countdown). On Weave, keep scoreboard-data mutations only and
@@ -758,7 +762,7 @@ public abstract class GuiIngameMixin {
         if (mc == null || mc.fontRendererObj == null || objective.getScoreboard() == null) {
             return false;
         }
-        boolean wantsKeRow = BlitzFlameKillEffectTracker.shouldInjectSidebarKillEffectLine();
+        boolean wantsKeRow = !hasKeRow && BlitzFlameKillEffectTracker.shouldInjectSidebarKillEffectLine();
         String keLine = wantsKeRow ? BlitzFlameKillEffectTracker.getFormattedSidebarKillEffectLine() : null;
         if (keLine == null || keLine.isEmpty()) {
             wantsKeRow = false;

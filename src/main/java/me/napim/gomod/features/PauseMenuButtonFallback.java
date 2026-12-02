@@ -13,6 +13,7 @@ import me.napim.gomod.util.GuiOpener;
 import org.lwjgl.input.Mouse;
 
 import java.lang.reflect.Field;
+import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.Locale;
 
@@ -28,7 +29,10 @@ public class PauseMenuButtonFallback {
     private Field buttonListField = null;
     private boolean buttonListFieldTried = false;
     private boolean lastLeftDown = false;
-    private long lastOpenMs = 0L;
+    private static long lastOpenMs = 0L;
+    private static WeakReference<GuiScreen> lastEscapeOpenedScreen = new WeakReference<GuiScreen>(null);
+    private static GuiScreen activePauseMenuDrawScreen;
+    private static boolean pauseMenuOverlayDrawn;
 
     @SubscribeEvent
     public void onTick(TickEvent event) {
@@ -50,7 +54,7 @@ public class PauseMenuButtonFallback {
 
         GuiScreen screen = (GuiScreen) mc.currentScreen;
         List<GuiButton> buttons = getButtonList(screen);
-        if (!isLikelyPauseMenu(screen, buttons)) {
+        if (!isLikelyPauseMenuScreen(screen, buttons)) {
             return;
         }
 
@@ -85,7 +89,7 @@ public class PauseMenuButtonFallback {
 
         GuiScreen screen = (GuiScreen) mc.currentScreen;
         List<GuiButton> buttons = getButtonList(screen);
-        if (!isLikelyPauseMenu(screen, buttons)) {
+        if (!isLikelyPauseMenuScreen(screen, buttons)) {
             gomodButton = null;
             lastScreenIdentity = 0;
             lastLeftDown = false;
@@ -112,67 +116,104 @@ public class PauseMenuButtonFallback {
         if (buttons == null) {
             buttons = getButtonList(screen);
         }
-        if (buttons == null) {
+        GuiButton existingButton = findGomodButton(buttons);
+        if (existingButton != null) {
+            gomodButton = existingButton;
+            positionGomodButton(gomodButton, buttons, screen.width, screen.height);
             return;
         }
 
-        for (GuiButton button : buttons) {
-            if (button == null) {
-                continue;
-            }
-            if (button.id == GOMOD_BUTTON_ID) {
-                gomodButton = button;
-                return;
-            }
-            if (button.displayString != null && button.displayString.toLowerCase().contains("gomod")) {
-                gomodButton = button;
-                return;
-            }
-        }
-
         if (gomodButton == null) {
-            ScaledResolution sr = new ScaledResolution(mc);
-            int buttonWidth = 120;
-            int buttonHeight = 20;
-            int centerX = sr.getScaledWidth() / 2;
-            int buttonY = findButtonY(buttons, buttonHeight, sr.getScaledHeight());
-
-            gomodButton = new GuiButton(
-                    GOMOD_BUTTON_ID,
-                    centerX - buttonWidth / 2,
-                    buttonY,
-                    buttonWidth,
-                    buttonHeight,
-                    EnumChatFormatting.DARK_GREEN + "gomod Menu"
-            );
+            gomodButton = createGomodButton(buttons, screen.width, screen.height);
+        } else {
+            positionGomodButton(gomodButton, buttons, screen.width, screen.height);
+        }
+        // Standard GuiIngameMenu renders buttonList itself. Custom client pause screens are rendered
+        // through the GuiScreen mixin overlay so a client-specific draw method cannot hide this button.
+        if (buttons != null && screen.getClass() == GuiIngameMenu.class) {
             buttons.add(gomodButton);
         }
     }
 
-    private int findButtonY(List<GuiButton> buttons, int buttonHeight, int screenHeight) {
+    public static GuiButton findGomodButton(List<GuiButton> buttons) {
+        if (buttons == null) {
+            return null;
+        }
+        for (GuiButton button : buttons) {
+            if (button != null && (button.id == GOMOD_BUTTON_ID
+                    || (button.displayString != null
+                    && stripFormatting(button.displayString).toLowerCase(Locale.ROOT).contains("gomod")))) {
+                return button;
+            }
+        }
+        return null;
+    }
+
+    public static GuiButton createGomodButton(List<GuiButton> buttons, int screenWidth, int screenHeight) {
+        int buttonWidth = Math.min(120, Math.max(70, screenWidth - 16));
+        int buttonHeight = 20;
+        int[] position = findButtonPosition(buttons, buttonWidth, buttonHeight, screenWidth, screenHeight);
+        return new GuiButton(GOMOD_BUTTON_ID, position[0], position[1], buttonWidth, buttonHeight,
+                EnumChatFormatting.DARK_GREEN + "gomod Menu");
+    }
+
+    public static void positionGomodButton(GuiButton button, List<GuiButton> buttons,
+                                           int screenWidth, int screenHeight) {
+        if (button == null) {
+            return;
+        }
+        int buttonWidth = Math.min(120, Math.max(70, screenWidth - 16));
+        int buttonHeight = 20;
+        int[] position = findButtonPosition(buttons, buttonWidth, buttonHeight, screenWidth, screenHeight);
+        button.width = buttonWidth;
+        button.height = buttonHeight;
+        button.xPosition = position[0];
+        button.yPosition = position[1];
+    }
+
+    private static int[] findButtonPosition(List<GuiButton> buttons, int buttonWidth,
+                                            int buttonHeight, int screenWidth, int screenHeight) {
+        int x = (screenWidth - buttonWidth) / 2;
+        if (buttons != null) {
+            for (GuiButton button : buttons) {
+                if (button == null || button.id == GOMOD_BUTTON_ID || button.displayString == null) {
+                    continue;
+                }
+                String label = stripFormatting(button.displayString).toLowerCase(Locale.ROOT);
+                if (isResumeLabel(label)) {
+                    x = button.xPosition + (button.width - buttonWidth) / 2;
+                    break;
+                }
+            }
+        }
+        x = Math.max(8, Math.min(Math.max(8, screenWidth - buttonWidth - 8), x));
+        int y = findButtonY(buttons, buttonHeight, screenHeight);
+        return new int[] { x, y };
+    }
+
+    private static int findButtonY(List<GuiButton> buttons, int buttonHeight, int screenHeight) {
         int fallbackY = screenHeight / 4 + 120 + 24;
         if (buttons == null || buttons.isEmpty()) {
             return clampButtonY(fallbackY, buttonHeight, screenHeight);
         }
 
         for (GuiButton button : buttons) {
-            if (button == null || button.displayString == null) {
+            if (button == null || button.id == GOMOD_BUTTON_ID || button.displayString == null) {
                 continue;
             }
             String label = stripFormatting(button.displayString).toLowerCase(Locale.ROOT);
-            if (label.contains("save and quit to title") || label.contains("disconnect")
-                    || label.contains("return to menu") || label.contains("return to title")) {
+            if (isExitLabel(label)) {
                 int candidate = button.yPosition + button.height + 8;
                 return clampButtonY(candidate, buttonHeight, screenHeight);
             }
         }
 
         for (GuiButton button : buttons) {
-            if (button == null || button.displayString == null) {
+            if (button == null || button.id == GOMOD_BUTTON_ID || button.displayString == null) {
                 continue;
             }
             String label = stripFormatting(button.displayString).toLowerCase(Locale.ROOT);
-            if (label.contains("return to game") || label.contains("back to game") || label.contains("resume game")) {
+            if (isResumeLabel(label)) {
                 int candidate = button.yPosition + button.height + 4;
                 return clampButtonY(candidate, buttonHeight, screenHeight);
             }
@@ -180,7 +221,7 @@ public class PauseMenuButtonFallback {
 
         int maxY = 0;
         for (GuiButton button : buttons) {
-            if (button == null) {
+            if (button == null || button.id == GOMOD_BUTTON_ID) {
                 continue;
             }
             maxY = Math.max(maxY, button.yPosition + button.height);
@@ -188,7 +229,7 @@ public class PauseMenuButtonFallback {
         return clampButtonY(maxY + 4, buttonHeight, screenHeight);
     }
 
-    private int clampButtonY(int y, int buttonHeight, int screenHeight) {
+    private static int clampButtonY(int y, int buttonHeight, int screenHeight) {
         int minY = 8;
         int maxY = Math.max(minY, screenHeight - buttonHeight - 8);
         if (y < minY) {
@@ -223,13 +264,45 @@ public class PauseMenuButtonFallback {
         lastLeftDown = down;
     }
 
-    private void tryOpenGomodGui() {
+    public static void openGomodGuiFromPauseButton() {
         long now = System.currentTimeMillis();
         if (now - lastOpenMs < 250L) {
             return;
         }
         lastOpenMs = now;
         GuiOpener.open("me.napim.gomod.gui.GomodGUI");
+    }
+
+    /** Records the screen actually opened by Minecraft's ESC path, including client-replaced pause screens. */
+    public static void markEscapeOpenedScreen(Minecraft mc) {
+        lastEscapeOpenedScreen = new WeakReference<GuiScreen>(mc == null ? null : mc.currentScreen);
+    }
+
+    /** Marks a draw cycle so the GuiIngameMenu hook can cover custom draw methods without double-rendering. */
+    public static void beginPauseMenuDraw(GuiScreen screen) {
+        activePauseMenuDrawScreen = screen;
+        pauseMenuOverlayDrawn = false;
+    }
+
+    public static boolean wasPauseMenuOverlayDrawn(GuiScreen screen) {
+        return activePauseMenuDrawScreen == screen && pauseMenuOverlayDrawn;
+    }
+
+    public static void markPauseMenuOverlayDrawn(GuiScreen screen) {
+        if (activePauseMenuDrawScreen == screen) {
+            pauseMenuOverlayDrawn = true;
+        }
+    }
+
+    public static void endPauseMenuDraw(GuiScreen screen) {
+        if (activePauseMenuDrawScreen == screen) {
+            activePauseMenuDrawScreen = null;
+            pauseMenuOverlayDrawn = false;
+        }
+    }
+
+    private void tryOpenGomodGui() {
+        openGomodGuiFromPauseButton();
     }
 
     @SuppressWarnings("unchecked")
@@ -317,17 +390,24 @@ public class PauseMenuButtonFallback {
         return null;
     }
 
-    private boolean isLikelyPauseMenu(GuiScreen screen, List<GuiButton> buttons) {
+    public static boolean isLikelyPauseMenuScreen(GuiScreen screen, List<GuiButton> buttons) {
         if (screen == null) {
             return false;
+        }
+        if (lastEscapeOpenedScreen.get() == screen) {
+            return true;
         }
         if (screen instanceof GuiIngameMenu) {
             return true;
         }
         String className = screen.getClass().getName().toLowerCase(Locale.ROOT);
-        if (className.contains("ingamemenu") || className.contains("pause")) {
+        if (className.contains("ingamemenu") || className.contains("pause")
+                || className.contains("escmenu") || className.contains("gamepause")) {
             return true;
         }
+        boolean hasResume = false;
+        boolean hasOptionsOrExit = false;
+        boolean hasExplicitReturnToGame = false;
         if (buttons != null) {
             for (GuiButton button : buttons) {
                 if (button == null || button.displayString == null) {
@@ -335,14 +415,35 @@ public class PauseMenuButtonFallback {
                 }
                 String label = stripFormatting(button.displayString).toLowerCase(Locale.ROOT);
                 if (label.contains("return to game") || label.contains("back to game")) {
+                    hasExplicitReturnToGame = true;
+                }
+                if (isResumeLabel(label)) {
+                    hasResume = true;
+                }
+                if (isExitLabel(label) || label.equals("options") || label.contains("options")) {
+                    hasOptionsOrExit = true;
+                }
+                if (hasExplicitReturnToGame) {
                     return true;
                 }
             }
         }
-        return false;
+        return hasResume && hasOptionsOrExit;
     }
 
-    private String stripFormatting(String text) {
+    private static boolean isResumeLabel(String label) {
+        return label != null && (label.contains("return to game") || label.contains("back to game")
+                || label.equals("resume") || label.contains("resume game")
+                || label.equals("continue") || label.contains("continue game"));
+    }
+
+    private static boolean isExitLabel(String label) {
+        return label != null && (label.contains("save and quit to title") || label.contains("disconnect")
+                || label.contains("return to menu") || label.contains("return to title")
+                || label.contains("quit to title") || label.contains("leave world"));
+    }
+
+    private static String stripFormatting(String text) {
         if (text == null || text.isEmpty()) {
             return "";
         }

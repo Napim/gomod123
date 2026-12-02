@@ -5,11 +5,15 @@ import net.minecraft.block.BlockChest;
 import net.minecraft.client.Minecraft;
 import net.minecraft.init.Blocks;
 import net.minecraft.network.play.server.S24PacketBlockAction;
+import net.minecraft.util.BlockPos;
 import net.minecraft.world.World;
 import net.weavemc.loader.api.event.PacketEvent;
 import net.weavemc.loader.api.event.SubscribeEvent;
 
-/** Stops automatic Blitz cage tracers when the server reports that any chest opened. */
+/**
+ * Listens for server chest-open block actions to stop automatic Blitz cage tracers
+ * and notify {@link CageChestOverlay} of chests genuinely opened during active overlay windows.
+ */
 public final class CageTracerChestOpenListener {
     @SubscribeEvent
     public void onPacketReceive(PacketEvent.Receive event) {
@@ -27,8 +31,16 @@ public final class CageTracerChestOpenListener {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null) return;
         final World world = mc.theWorld;
+        final BlockPos pos = packet.getBlockPosition();
+        final int viewerCount = packet.getData2();
         Runnable markOpened = () -> {
-            if (mc.theWorld == world) PlayerTracers.onFirstChestOpened(world);
+            if (mc.theWorld != world) {
+                return;
+            }
+            PlayerTracers.onFirstChestOpened(world);
+            if (block instanceof BlockChest && pos != null) {
+                CageChestOverlay.onChestBlockActionOpen(world, pos, block, viewerCount);
+            }
         };
         try {
             if (mc.isCallingFromMinecraftThread()) markOpened.run();

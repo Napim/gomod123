@@ -44,10 +44,20 @@ public final class GameContext {
     /**
      * During Blitz deathmatch, Hypixel shows the draw timer as {@code Game End: MM:SS} (e.g. {@code 01:00}).
      */
-    private static final Pattern SIDEBAR_GAME_END_COUNTDOWN = Pattern.compile("(?i)game\\s*end\\s*:\\s*(\\d+):(\\d{2})\\b");
+    private static final Pattern SIDEBAR_GAME_END_COUNTDOWN = Pattern.compile("(?i)game\\s*end\\s*:?\\s*(\\d+)\\s*:\\s*(\\d{2})\\b");
 
     /** Fallback when a deathmatch end timer is formatted in seconds only (e.g. {@code Game End: 30s}). */
-    private static final Pattern SIDEBAR_GAME_END_SECONDS = Pattern.compile("(?i)game\\s*end\\s*:\\s*(\\d+)\\s*s\\b");
+    private static final Pattern SIDEBAR_GAME_END_SECONDS = Pattern.compile("(?i)game\\s*end\\s*:?\\s*(\\d+)\\s*s\\b");
+
+    /** Matches a standalone {@code Game End} / {@code Game End:} label row when the countdown is on the next line. */
+    private static final Pattern SIDEBAR_GAME_END_LABEL_ONLY = Pattern.compile("(?i)^\\s*game\\s*end\\s*:?\\s*$");
+    private static final Pattern SIDEBAR_COUNTDOWN_DECORATION = Pattern.compile("[\\p{So}\\p{Cf}\\uFE0E\\uFE0F]");
+
+    /** Matches a standalone {@code MM:SS} countdown row following a {@code Game End} label row. */
+    private static final Pattern SIDEBAR_STANDALONE_MM_SS = Pattern.compile("^\\s*(\\d+)\\s*:\\s*(\\d{2})\\s*$");
+
+    /** Matches a standalone seconds-only countdown row following a {@code Game End} label row. */
+    private static final Pattern SIDEBAR_STANDALONE_SECONDS = Pattern.compile("^\\s*(\\d+)\\s*s\\s*$", Pattern.CASE_INSENSITIVE);
 
     /** Hypixel pregame waiting-room player counts, e.g. "Players: 8/12" or "8/12 Players". */
     private static final Pattern SIDEBAR_PREGAME_PLAYER_COUNT = Pattern.compile(
@@ -82,6 +92,11 @@ public final class GameContext {
     private static boolean sidebarCtxBlitzGameOver;
     private static boolean sidebarCtxReplay;
     private static boolean sidebarCtxBlitzTabSuppress;
+    private static boolean sidebarCtxDeathmatch;
+    private static boolean sidebarCtxGulchMap;
+    private static boolean sidebarCtxCitadelMap;
+    private static boolean sidebarCtxWaitingForKits;
+    private static boolean sidebarCtxKitTroll;
     /** Last tick we reliably saw a main Hypixel hub/limbo sidebar (used when slot-1 objective flickers empty). */
     private static boolean sidebarCtxLastKnownHypixelLobby;
 
@@ -137,6 +152,11 @@ public final class GameContext {
             sidebarCtxBlitzGameOver = false;
             sidebarCtxReplay = false;
             sidebarCtxBlitzTabSuppress = false;
+            sidebarCtxDeathmatch = false;
+            sidebarCtxGulchMap = false;
+            sidebarCtxCitadelMap = false;
+            sidebarCtxWaitingForKits = false;
+            sidebarCtxKitTroll = false;
 
             if (!sidebarCtxOnHypixel) {
                 lastBlitzSidebarReliableContextMs = 0L;
@@ -161,12 +181,28 @@ public final class GameContext {
             sidebarCtxInternalLower = stripFormatting(objective.getName()).toLowerCase(Locale.ROOT);
             sidebarCtxLines = getScoreboardLines(scoreboard, objective);
             sidebarCtxReplay = sidebarCtxTitleLower.contains("replay");
-            if (!sidebarCtxReplay) {
-                for (String line : sidebarCtxLines) {
-                    if (line != null && (line.contains("replay from") || line.equals("replay"))) {
-                        sidebarCtxReplay = true;
-                        break;
-                    }
+            for (String line : sidebarCtxLines) {
+                if (line == null) {
+                    continue;
+                }
+                if (!sidebarCtxReplay && (line.contains("replay from") || line.equals("replay"))) {
+                    sidebarCtxReplay = true;
+                }
+                if (!sidebarCtxDeathmatch && line.contains("game end")) {
+                    sidebarCtxDeathmatch = true;
+                }
+                if (!sidebarCtxGulchMap && line.contains("gulch")) {
+                    sidebarCtxGulchMap = true;
+                }
+                if (!sidebarCtxCitadelMap && line.contains("citadel")) {
+                    sidebarCtxCitadelMap = true;
+                }
+                if (!sidebarCtxWaitingForKits
+                        && (line.contains("get kits") || SIDEBAR_GET_KIT_COUNTDOWN.matcher(line).find())) {
+                    sidebarCtxWaitingForKits = true;
+                }
+                if (!sidebarCtxKitTroll && line.contains("kit:") && line.contains("troll")) {
+                    sidebarCtxKitTroll = true;
                 }
             }
 
@@ -745,11 +781,8 @@ public final class GameContext {
      */
     public static boolean isBlitzDeathmatchPhase(Minecraft mc) {
         try {
-            if (!isOnHypixel(mc)) {
-                return false;
-            }
-            List<String> lines = getScoreboardLines(getScoreboard(mc), getObjective(mc));
-            return containsAny(lines, "game end");
+            ensureSidebarContextCached(mc);
+            return sidebarCtxOnHypixel && sidebarCtxHasObjective && sidebarCtxDeathmatch;
         } catch (Throwable ignored) {
             return false;
         }
@@ -758,18 +791,11 @@ public final class GameContext {
     /** Blitz map Gulch — no crafting table; drives material/food rules for useless-item hints. */
     public static boolean isBlitzGulchMap(Minecraft mc) {
         try {
-            if (!isOnHypixel(mc)) {
-                return false;
-            }
-            List<String> lines = getScoreboardLines(getScoreboard(mc), getObjective(mc));
-            for (String line : lines) {
-                if (line != null && line.contains("gulch")) {
-                    return true;
-                }
-            }
+            ensureSidebarContextCached(mc);
+            return sidebarCtxOnHypixel && sidebarCtxHasObjective && sidebarCtxGulchMap;
         } catch (Throwable ignored) {
+            return false;
         }
-        return false;
     }
 
     /**
@@ -777,18 +803,11 @@ public final class GameContext {
      */
     public static boolean isBlitzCitadelMap(Minecraft mc) {
         try {
-            if (!isOnHypixel(mc)) {
-                return false;
-            }
-            List<String> lines = getScoreboardLines(getScoreboard(mc), getObjective(mc));
-            for (String line : lines) {
-                if (line != null && line.contains("citadel")) {
-                    return true;
-                }
-            }
+            ensureSidebarContextCached(mc);
+            return sidebarCtxOnHypixel && sidebarCtxHasObjective && sidebarCtxCitadelMap;
         } catch (Throwable ignored) {
+            return false;
         }
-        return false;
     }
 
     /**
@@ -797,11 +816,8 @@ public final class GameContext {
      */
     public static boolean isBlitzSidebarWaitingForKitsDelivery(Minecraft mc) {
         try {
-            if (!isOnHypixel(mc)) {
-                return false;
-            }
-            List<String> lines = getScoreboardLines(getScoreboard(mc), getObjective(mc));
-            return containsAny(lines, "get kits") || sidebarAnyLineMatchesGetKitCountdown(lines);
+            ensureSidebarContextCached(mc);
+            return sidebarCtxOnHypixel && sidebarCtxHasObjective && sidebarCtxWaitingForKits;
         } catch (Throwable ignored) {
             return false;
         }
@@ -913,24 +929,46 @@ public final class GameContext {
         if (!blitzTitle && !(replay && blitzRows) && !blitzRows) {
             return -1L;
         }
-        for (String line : lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
             if (line == null) {
                 continue;
             }
-            Matcher mmSs = SIDEBAR_GAME_END_COUNTDOWN.matcher(line);
-            if (mmSs.find()) {
-                int minutes = Integer.parseInt(mmSs.group(1));
-                int seconds = Integer.parseInt(mmSs.group(2));
-                if (seconds >= 0 && seconds < 60 && minutes >= 0 && minutes <= 120) {
-                    return minutes * 60_000L + seconds * 1000L;
+            // Hypixel can insert the score-entry symbol between the team's prefix and suffix,
+            // including between the two seconds digits. SidebarSnapshot strips formatting codes only.
+            String countdownLine = SIDEBAR_COUNTDOWN_DECORATION.matcher(line).replaceAll("");
+            long parsed = parseCountdownLine(countdownLine, SIDEBAR_GAME_END_COUNTDOWN, SIDEBAR_GAME_END_SECONDS);
+            if (parsed >= 0L) {
+                return parsed;
+            }
+            if (SIDEBAR_GAME_END_LABEL_ONLY.matcher(countdownLine.trim()).matches() && i + 1 < lines.size()) {
+                String nextLine = lines.get(i + 1);
+                if (nextLine != null) {
+                    String nextCountdownLine = SIDEBAR_COUNTDOWN_DECORATION.matcher(nextLine).replaceAll("");
+                    long nextParsed = parseCountdownLine(nextCountdownLine, SIDEBAR_STANDALONE_MM_SS, SIDEBAR_STANDALONE_SECONDS);
+                    if (nextParsed >= 0L) {
+                        return nextParsed;
+                    }
                 }
             }
-            Matcher secOnly = SIDEBAR_GAME_END_SECONDS.matcher(line);
-            if (secOnly.find()) {
-                int seconds = Integer.parseInt(secOnly.group(1));
-                if (seconds >= 0 && seconds <= 7200) {
-                    return seconds * 1000L;
-                }
+        }
+        return -1L;
+    }
+
+    private static long parseCountdownLine(String line, Pattern mmSsPattern, Pattern secondsPattern) {
+        Matcher mmSs = mmSsPattern.matcher(line);
+        if (mmSs.find()) {
+            int minutes = Integer.parseInt(mmSs.group(1));
+            int seconds = Integer.parseInt(mmSs.group(2));
+            if (seconds >= 0 && seconds < 60 && minutes >= 0 && minutes <= 120) {
+                return minutes * 60_000L + seconds * 1000L;
+            }
+        }
+        Matcher secOnly = secondsPattern.matcher(line);
+        if (secOnly.find()) {
+            int seconds = Integer.parseInt(secOnly.group(1));
+            if (seconds >= 0 && seconds <= 7200) {
+                return seconds * 1000L;
             }
         }
         return -1L;
@@ -951,24 +989,11 @@ public final class GameContext {
     /** Sidebar {@code Kit:} line is Troll (Blitz); lines are already lowercased in {@link #getScoreboardLines}. */
     public static boolean isBlitzSidebarKitTroll(Minecraft mc) {
         try {
-            if (!isOnHypixel(mc)) {
-                return false;
-            }
-            List<String> lines = getScoreboardLines(getScoreboard(mc), getObjective(mc));
-            if (lines == null) {
-                return false;
-            }
-            for (String line : lines) {
-                if (line == null) {
-                    continue;
-                }
-                if (line.contains("kit:") && line.contains("troll")) {
-                    return true;
-                }
-            }
+            ensureSidebarContextCached(mc);
+            return sidebarCtxOnHypixel && sidebarCtxHasObjective && sidebarCtxKitTroll;
         } catch (Throwable ignored) {
+            return false;
         }
-        return false;
     }
 
     public static boolean isBlitzTrollPreKitPendingWitchEgg(Minecraft mc) {

@@ -18,12 +18,20 @@ import java.lang.reflect.Type;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 import me.napim.gomod.util.GomodPaths;
 import net.minecraft.util.EnumChatFormatting;
@@ -35,6 +43,10 @@ public class TeamSpamManager {
     private static final int MOJANG_CONNECT_TIMEOUT_MS = 5000;
     private static final int MOJANG_READ_TIMEOUT_MS = 10000;
     private static File teamSpamDataDir() {
+        String configured = System.getProperty("gomod123.teamSpamDataDir");
+        if (configured != null && !configured.trim().isEmpty()) {
+            return new File(configured.trim());
+        }
         return GomodPaths.getGomod123Dir();
     }
 
@@ -56,6 +68,15 @@ public class TeamSpamManager {
     private static final long MOJANG_DEFAULT_RETRY_AFTER_MS = 5_000L;
     private static final long MOJANG_MAX_RETRY_AFTER_MS = 300_000L;
     private static final Object MOJANG_REQUEST_LOCK = new Object();
+    private static final Object LIST_LOCK = new Object();
+    private static final long PASSIVE_SAVE_DEBOUNCE_MS = 500L;
+    private static final ScheduledExecutorService PASSIVE_SAVE_EXECUTOR =
+            Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "gomod-tspam-passive-save");
+                thread.setDaemon(true);
+                return thread;
+            });
+    private static ScheduledFuture<?> pendingPassiveSave;
     private static long nextMojangRequestAtNs;
     private static long mojangBackoffUntilNs;
     
@@ -76,6 +97,7 @@ public class TeamSpamManager {
         private String rankPlusColor = ""; // Store rank plus color for MVP+
         private String monthlyRankColor = ""; // Store monthly rank color for MVP++
         private long lastMojangProfileCheckTimestamp;
+        private long lastProfileUpdatedTimestamp;
         
         public Player(String username, String uuid) {
             this.username = username;
@@ -147,117 +169,127 @@ public class TeamSpamManager {
         public void setLastMojangProfileCheckTimestamp(long timestamp) {
             this.lastMojangProfileCheckTimestamp = timestamp;
         }
+
+        public long getLastProfileUpdatedTimestamp() {
+            return lastProfileUpdatedTimestamp;
+        }
+
+        public void setLastProfileUpdatedTimestamp(long timestamp) {
+            this.lastProfileUpdatedTimestamp = timestamp;
+        }
     }
     
     /**
      * Loads players from the JSON file.
      */
     public static void loadPlayers() {
-        boolean loadedAnyFile = false;
-        usingResourceFile = false;
-        
-        System.out.println("[TeamSpamManager] Starting to load players...");
-        
-        // Ensure directory exists
-        File configDirFile = teamSpamDataDir();
-        if (!configDirFile.exists()) {
-            boolean dirCreated = configDirFile.mkdirs();
-            if (dirCreated) {
-                System.out.println("[TeamSpamManager] Created config directory: " + configDirFile.getAbsolutePath());
-            } else {
-                System.out.println("[TeamSpamManager] Failed to create config directory: " + configDirFile.getAbsolutePath());
-            }
-        }
-        
-        // Try to load from the player file
-        File file = teamSpamPlayersFile();
-        if (file.exists()) {
-            try (FileReader reader = new FileReader(file)) {
-                players = GSON.fromJson(reader, PLAYER_LIST_TYPE);
-                if (players == null) {
-                    players = new ArrayList<>();
+        synchronized (LIST_LOCK) {
+            boolean loadedAnyFile = false;
+            usingResourceFile = false;
+
+            System.out.println("[TeamSpamManager] Starting to load players...");
+
+            // Ensure directory exists
+            File configDirFile = teamSpamDataDir();
+            if (!configDirFile.exists()) {
+                boolean dirCreated = configDirFile.mkdirs();
+                if (dirCreated) {
+                    System.out.println("[TeamSpamManager] Created config directory: " + configDirFile.getAbsolutePath());
                 } else {
-                    loadedAnyFile = true;
-                    System.out.println("[TeamSpamManager] Loaded " + players.size() + " players from " + file.getAbsolutePath());
-                    
-                    // If we successfully loaded from the main file, don't try to load from other sources
-                    // This prevents duplicate player entries
-                    loaded = true;
-                    publishAllRanksToTabStatsCache();
-                    return;
+                    System.out.println("[TeamSpamManager] Failed to create config directory: " + configDirFile.getAbsolutePath());
                 }
-            } catch (IOException e) {
-                System.err.println("[TeamSpamManager] Error loading players from " + file.getAbsolutePath() + ": " + e.getMessage());
-                players = new ArrayList<>();
             }
-        } else {
-            System.out.println("[TeamSpamManager] File " + file.getAbsolutePath() + " does not exist");
-        }
-        
-        // If we couldn't load from the file, load the default players from resource
-        if (!loadedAnyFile) {
-            players.clear(); // Start with a clean list
-            
-            try {
-                System.out.println("[TeamSpamManager] Attempting to load default players from resource");
-                InputStream is = TeamSpamManager.class.getResourceAsStream(RESOURCE_PLAYERS_FILE);
-                
-                if (is != null) {
-                    try (InputStreamReader reader = new InputStreamReader(is)) {
-                        // Resource file has a different format
-                        JsonObject json = new JsonParser().parse(reader).getAsJsonObject();
-                        JsonArray playersArray = json.getAsJsonArray("players");
-                        
-                        for (int i = 0; i < playersArray.size(); i++) {
-                            JsonObject playerObj = playersArray.get(i).getAsJsonObject();
-                            String name = playerObj.get("name").getAsString();
-                            String uuid = playerObj.get("uuid").getAsString();
-                            players.add(new Player(name, uuid));
+
+            // Try to load from the player file
+            File file = teamSpamPlayersFile();
+            if (file.exists()) {
+                try (FileReader reader = new FileReader(file)) {
+                    players = GSON.fromJson(reader, PLAYER_LIST_TYPE);
+                    if (players == null) {
+                        players = new ArrayList<>();
+                    } else {
+                        loadedAnyFile = true;
+                        System.out.println("[TeamSpamManager] Loaded " + players.size() + " players from " + file.getAbsolutePath());
+
+                        // If we successfully loaded from the main file, don't try to load from other sources
+                        // This prevents duplicate player entries
+                        loaded = true;
+                        publishAllRanksToTabStatsCache();
+                        return;
+                    }
+                } catch (IOException e) {
+                    System.err.println("[TeamSpamManager] Error loading players from " + file.getAbsolutePath() + ": " + e.getMessage());
+                    players = new ArrayList<>();
+                }
+            } else {
+                System.out.println("[TeamSpamManager] File " + file.getAbsolutePath() + " does not exist");
+            }
+
+            // If we couldn't load from the file, load the default players from resource
+            if (!loadedAnyFile) {
+                players.clear(); // Start with a clean list
+
+                try {
+                    System.out.println("[TeamSpamManager] Attempting to load default players from resource");
+                    InputStream is = TeamSpamManager.class.getResourceAsStream(RESOURCE_PLAYERS_FILE);
+
+                    if (is != null) {
+                        try (InputStreamReader reader = new InputStreamReader(is)) {
+                            // Resource file has a different format
+                            JsonObject json = new JsonParser().parse(reader).getAsJsonObject();
+                            JsonArray playersArray = json.getAsJsonArray("players");
+
+                            for (int i = 0; i < playersArray.size(); i++) {
+                                JsonObject playerObj = playersArray.get(i).getAsJsonObject();
+                                String name = playerObj.get("name").getAsString();
+                                String uuid = playerObj.get("uuid").getAsString();
+                                players.add(new Player(name, uuid));
+                            }
+
+                            loadedAnyFile = true;
+                            usingResourceFile = true;
+                            System.out.println("[TeamSpamManager] Successfully loaded " + players.size() + " default players from resource");
                         }
-                        
+                    } else {
+                        System.out.println("[TeamSpamManager] No resource file found at " + RESOURCE_PLAYERS_FILE);
+
+                        // Add a default list of players as fallback
+                        System.out.println("[TeamSpamManager] Using hardcoded default player list");
+                        players.add(new Player("_checkered", "12a6476f-059c-4924-a56f-c4807433df62"));
+                        players.add(new Player("cjk500", "17f23144-5440-4d37-9598-ea466c2c150f"));
+                        players.add(new Player("Jurce", "be5bc621-1107-478f-8c93-e4d2975e4afa"));
+                        // Just a few defaults as example
+
                         loadedAnyFile = true;
                         usingResourceFile = true;
-                        System.out.println("[TeamSpamManager] Successfully loaded " + players.size() + " default players from resource");
                     }
-                } else {
-                    System.out.println("[TeamSpamManager] No resource file found at " + RESOURCE_PLAYERS_FILE);
-                    
-                    // Add a default list of players as fallback
-                    System.out.println("[TeamSpamManager] Using hardcoded default player list");
-                    players.add(new Player("_checkered", "12a6476f-059c-4924-a56f-c4807433df62"));
-                    players.add(new Player("cjk500", "17f23144-5440-4d37-9598-ea466c2c150f"));
-                    players.add(new Player("Jurce", "be5bc621-1107-478f-8c93-e4d2975e4afa"));
-                    // Just a few defaults as example
-                    
-                    loadedAnyFile = true;
-                    usingResourceFile = true;
-                }
-                
-                // Print players for verification
-                int countToShow = Math.min(5, players.size());
-                System.out.println("[TeamSpamManager] First " + countToShow + " default players:");
-                for (int i = 0; i < countToShow; i++) {
-                    System.out.println("  - " + players.get(i).getUsername() + " (" + players.get(i).getUuid() + ")");
-                }
-                
-            } catch (Exception e) {
-                System.err.println("[TeamSpamManager] Error loading default players: " + e.getMessage());
-                e.printStackTrace();
-            }
-        }
-        
-        // If all methods failed, create a new empty file
-        if (!loadedAnyFile) {
-            System.out.println("[TeamSpamManager] No player files found. Creating new empty file.");
-            players = new ArrayList<>();
-            savePlayers();
-        }
-        
-        System.out.println("[TeamSpamManager] Final player count: " + players.size());
-        System.out.println("[TeamSpamManager] Using resource file: " + usingResourceFile);
 
-        publishAllRanksToTabStatsCache();
-        loaded = true;
+                    // Print players for verification
+                    int countToShow = Math.min(5, players.size());
+                    System.out.println("[TeamSpamManager] First " + countToShow + " default players:");
+                    for (int i = 0; i < countToShow; i++) {
+                        System.out.println("  - " + players.get(i).getUsername() + " (" + players.get(i).getUuid() + ")");
+                    }
+
+                } catch (Exception e) {
+                    System.err.println("[TeamSpamManager] Error loading default players: " + e.getMessage());
+                    e.printStackTrace();
+                }
+            }
+
+            // If all methods failed, create a new empty file
+            if (!loadedAnyFile) {
+                System.out.println("[TeamSpamManager] No player files found. Creating new empty file.");
+                players = new ArrayList<>();
+                savePlayers();
+            }
+
+            System.out.println("[TeamSpamManager] Final player count: " + players.size());
+            System.out.println("[TeamSpamManager] Using resource file: " + usingResourceFile);
+
+            publishAllRanksToTabStatsCache();
+            loaded = true;
+        }
     }
 
     private static void applyHypixelRankData(Player player, String[] rankData) {
@@ -313,6 +345,12 @@ public class TeamSpamManager {
      * Saves players to the JSON file.
      */
     public static void savePlayers() {
+        synchronized (LIST_LOCK) {
+            savePlayersLocked();
+        }
+    }
+
+    private static void savePlayersLocked() {
         try {
             // Ensure the directory exists
             File configDirFile = teamSpamDataDir();
@@ -340,6 +378,12 @@ public class TeamSpamManager {
             System.err.println("Error saving players: " + e.getMessage());
         }
     }
+
+    private static List<Player> getPlayersSnapshot() {
+        synchronized (LIST_LOCK) {
+            return new ArrayList<>(players);
+        }
+    }
     
     /**
      * Adds a player to the team spam list.
@@ -353,9 +397,11 @@ public class TeamSpamManager {
         }
         
         // Check if player already exists
-        for (Player player : players) {
-            if (player.getUsername().equalsIgnoreCase(username)) {
-                return me.napim.gomod.Main.CHAT_PREFIX + "Player " + player.getUsername() + " is already in the team spam list.";
+        synchronized (LIST_LOCK) {
+            for (Player player : players) {
+                if (player.getUsername().equalsIgnoreCase(username)) {
+                    return me.napim.gomod.Main.CHAT_PREFIX + "Player " + player.getUsername() + " is already in the team spam list.";
+                }
             }
         }
         
@@ -383,6 +429,7 @@ public class TeamSpamManager {
                     String[] rankData = checkPlayerRank(uuid, apiKey);
                     System.out.println("[TeamSpamManager] Rank data received: " + (rankData != null ? rankData[0] : "null"));
                     applyHypixelRankData(newPlayer, rankData);
+                    newPlayer.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
                     rankTagForMessage = buildRankTag(newPlayer);
                     System.out.println("[TeamSpamManager] Player " + correctUsername + " has MVP++: " + newPlayer.hasMVPPlusPlus());
                 } catch (Exception rankEx) {
@@ -397,28 +444,30 @@ public class TeamSpamManager {
             // Add player to list
             // If player is MVP++, add them at the top of the MVP++ section (first position)
             // Otherwise, add them at the end
-            System.out.println("[TeamSpamManager] Player " + correctUsername + " hasMVPPlusPlus: " + newPlayer.hasMVPPlusPlus());
-            System.out.println("[TeamSpamManager] Current list size: " + players.size());
-            if (newPlayer.hasMVPPlusPlus()) {
-                // Find the first MVP++ player's position and insert before them
-                // This makes new MVP++ players appear at the TOP of the MVP++ list
-                int insertPosition = 0; // Default to beginning if no MVP++ found
-                for (int i = 0; i < players.size(); i++) {
-                    if (players.get(i).hasMVPPlusPlus()) {
-                        insertPosition = i;
-                        System.out.println("[TeamSpamManager] Found existing MVP++ at position " + i);
-                        break;
+            synchronized (LIST_LOCK) {
+                System.out.println("[TeamSpamManager] Player " + correctUsername + " hasMVPPlusPlus: " + newPlayer.hasMVPPlusPlus());
+                System.out.println("[TeamSpamManager] Current list size: " + players.size());
+                if (newPlayer.hasMVPPlusPlus()) {
+                    // Find the first MVP++ player's position and insert before them
+                    // This makes new MVP++ players appear at the TOP of the MVP++ list
+                    int insertPosition = 0; // Default to beginning if no MVP++ found
+                    for (int i = 0; i < players.size(); i++) {
+                        if (players.get(i).hasMVPPlusPlus()) {
+                            insertPosition = i;
+                            System.out.println("[TeamSpamManager] Found existing MVP++ at position " + i);
+                            break;
+                        }
                     }
+                    // If no MVP++ players exist yet, insert at position 0 (top of list)
+                    System.out.println("[TeamSpamManager] Inserting MVP++ player at position " + insertPosition);
+                    players.add(insertPosition, newPlayer);
+                } else {
+                    // Non-MVP++ players go at the end
+                    System.out.println("[TeamSpamManager] Adding non-MVP++ player at end (position " + players.size() + ")");
+                    players.add(newPlayer);
                 }
-                // If no MVP++ players exist yet, insert at position 0 (top of list)
-                System.out.println("[TeamSpamManager] Inserting MVP++ player at position " + insertPosition);
-                players.add(insertPosition, newPlayer);
-            } else {
-                // Non-MVP++ players go at the end
-                System.out.println("[TeamSpamManager] Adding non-MVP++ player at end (position " + players.size() + ")");
-                players.add(newPlayer);
+                savePlayers();
             }
-            savePlayers();
             
             String usernameColor = getUsernameColor(newPlayer);
             String addedPlayerSegment = rankTagForMessage.isEmpty() ? " " : rankTagForMessage + " ";
@@ -603,6 +652,7 @@ public class TeamSpamManager {
             String currentUsername = getCurrentUsername(uuid);
             if (currentUsername != null && !currentUsername.equals(oldUsername)) {
                 player.username = currentUsername;
+                player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
                 updates++;
             }
         } catch (Exception e) {
@@ -617,6 +667,7 @@ public class TeamSpamManager {
             try {
                 String[] rankData = checkPlayerRank(uuid, apiKey, true);
                 applyHypixelRankData(player, rankData);
+                player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
                 rankUpdated = true;
                 updates++;
             } catch (Exception e) {
@@ -711,8 +762,12 @@ public class TeamSpamManager {
         }
         if (currentUsername != null && !currentUsername.equals(oldUsername)) {
             player.username = currentUsername;
+            player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
+            publishRankToTabStatsCache(player);
         } else if (currentUsername != null && !currentUsername.equals(player.username)) {
             player.username = currentUsername;
+            player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
+            publishRankToTabStatsCache(player);
         }
 
         String apiKey = ApiKeyManager.getApiKey("hypixel");
@@ -733,6 +788,7 @@ public class TeamSpamManager {
             }
             if (rankData != null) {
                 applyHypixelRankData(player, rankData);
+                player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
             } else if (hypixelLast != null) {
                 appendRefreshFailure(errorsOut, "Hypixel rank", player.getUsername(), hypixelLast);
             }
@@ -802,6 +858,7 @@ public class TeamSpamManager {
         try {
             String[] rankData = checkPlayerRank(player.getUuid(), apiKey);
             applyHypixelRankData(player, rankData);
+            player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
             updates++;
         } catch (Exception e) {
             errors++;
@@ -852,7 +909,8 @@ public class TeamSpamManager {
 
         int processed = 0;
         long windowStart = System.currentTimeMillis();
-        for (Player player : players) {
+        List<Player> snapshot = getPlayersSnapshot();
+        for (Player player : snapshot) {
             long iterationStartNs = System.nanoTime();
             try {
                 String[] rankData = checkPlayerRank(player.getUuid(), apiKey);
@@ -861,6 +919,7 @@ public class TeamSpamManager {
                         rankData.length > 1 ? rankData[1] : "",
                         rankData.length > 2 ? rankData[2] : "",
                         hasMVPPlusPlus);
+                player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
                 checkedCount++;
                 if (hasMVPPlusPlus) {
                     mvpPlusPlusCount++;
@@ -913,17 +972,19 @@ public class TeamSpamManager {
             .replaceAll("\u00A7[0-9A-FK-ORa-fk-or]", "")
             .replaceAll("^\\[[^]]+\\]\\s+", "")
             .trim();
-        for (int i = 0; i < players.size(); i++) {
-            if (players.get(i).getUsername().equalsIgnoreCase(sanitized)) {
-                Player removed = players.get(i);
-                String correctUsername = removed.getUsername();
-                String tag = buildRankTag(removed);
-                String usernameColor = getUsernameColor(removed);
-                players.remove(i);
-                savePlayers();
-                // tag already includes a leading space if not empty
-                return me.napim.gomod.Main.CHAT_PREFIX + EnumChatFormatting.RESET + "Removed player" +
-                    (tag.isEmpty() ? " " : tag + " ") + usernameColor + correctUsername + EnumChatFormatting.RESET + " from team spam list.";
+        synchronized (LIST_LOCK) {
+            for (int i = 0; i < players.size(); i++) {
+                if (players.get(i).getUsername().equalsIgnoreCase(sanitized)) {
+                    Player removed = players.get(i);
+                    String correctUsername = removed.getUsername();
+                    String tag = buildRankTag(removed);
+                    String usernameColor = getUsernameColor(removed);
+                    players.remove(i);
+                    savePlayers();
+                    // tag already includes a leading space if not empty
+                    return me.napim.gomod.Main.CHAT_PREFIX + EnumChatFormatting.RESET + "Removed player" +
+                        (tag.isEmpty() ? " " : tag + " ") + usernameColor + correctUsername + EnumChatFormatting.RESET + " from team spam list.";
+                }
             }
         }
         
@@ -941,7 +1002,7 @@ public class TeamSpamManager {
         }
         
         // Sort by most recently added
-        List<Player> sortedPlayers = new ArrayList<>(players);
+        List<Player> sortedPlayers = getPlayersSnapshot();
         Collections.sort(sortedPlayers, new Comparator<Player>() {
             @Override
             public int compare(Player p1, Player p2) {
@@ -968,8 +1029,10 @@ public class TeamSpamManager {
      * Clears all players from the team spam list.
      */
     public static void clearPlayers() {
-        players.clear();
-        savePlayers();
+        synchronized (LIST_LOCK) {
+            players.clear();
+            savePlayers();
+        }
         System.out.println("Cleared all players from team spam list.");
     }
     
@@ -1023,20 +1086,22 @@ public class TeamSpamManager {
         }
         
         // Find the player in the list (case insensitive)
-        for (Player player : players) {
-            if (player.getUsername().equalsIgnoreCase(username)) {
-                // Update the last found timestamp to current time (not the added timestamp)
-                player.setLastFoundTimestamp(System.currentTimeMillis());
-                
-                // Save the changes
-                savePlayers();
-                
-                System.out.println("[TeamSpamManager] Updated last found timestamp for player " + player.getUsername() + " to " + new java.text.SimpleDateFormat("MM/dd/yy HH:mm").format(new java.util.Date()));
-                
-                // Notify GUI to refresh if it's open
-                notifyGUIRefresh();
-                
-                return true;
+        synchronized (LIST_LOCK) {
+            for (Player player : players) {
+                if (player.getUsername().equalsIgnoreCase(username)) {
+                    // Update the last found timestamp to current time (not the added timestamp)
+                    player.setLastFoundTimestamp(System.currentTimeMillis());
+
+                    // Save the changes
+                    savePlayers();
+
+                    System.out.println("[TeamSpamManager] Updated last found timestamp for player " + player.getUsername() + " to " + new java.text.SimpleDateFormat("MM/dd/yy HH:mm").format(new java.util.Date()));
+
+                    // Notify GUI to refresh if it's open
+                    notifyGUIRefresh();
+
+                    return true;
+                }
             }
         }
         
@@ -1057,16 +1122,15 @@ public class TeamSpamManager {
                     try {
                         // Use the static method to refresh the GUI
                         me.napim.gomod.gui.TeamSpamGUI.refreshCurrentGUI();
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         System.out.println("[TeamSpamManager] Could not refresh GUI: " + e.getMessage());
                         e.printStackTrace();
                     }
                 });
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // Silently handle any errors to avoid disrupting the main functionality
             System.out.println("[TeamSpamManager] Error notifying GUI refresh: " + e.getMessage());
-            e.printStackTrace();
         }
     }
     
@@ -1081,9 +1145,11 @@ public class TeamSpamManager {
             loadPlayers();
         }
         
-        for (Player player : players) {
-            if (player.getUsername().equalsIgnoreCase(username)) {
-                return player;
+        synchronized (LIST_LOCK) {
+            for (Player player : players) {
+                if (player.getUsername().equalsIgnoreCase(username)) {
+                    return player;
+                }
             }
         }
         
@@ -1117,7 +1183,8 @@ public class TeamSpamManager {
         
         int processed = 0;
         long windowStart = System.currentTimeMillis();
-        for (Player player : players) {
+        List<Player> snapshot = getPlayersSnapshot();
+        for (Player player : snapshot) {
             long iterationStartNs = System.nanoTime();
             try {
                 // Name update is handled in updateAllPlayerNames() above
@@ -1128,6 +1195,7 @@ public class TeamSpamManager {
                         rankData.length > 1 ? rankData[1] : "",
                         rankData.length > 2 ? rankData[2] : "",
                         hasMVPPlusPlus);
+                player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
                 checkedCount++;
                 
                 if (hasMVPPlusPlus) {
@@ -1229,20 +1297,31 @@ public class TeamSpamManager {
         if (!jsonResponse.has("player") || jsonResponse.get("player").isJsonNull()) {
             return new String[]{"Default", "", ""}; // Player not found, assume default rank
         }
-        
+
         JsonObject playerData = jsonResponse.getAsJsonObject("player");
-        
+        return extractHypixelRankData(playerData);
+    }
+
+    /** Extracts canonical {@code [rank, rankPlusColor, monthlyRankColor]} from a Hypixel player object. */
+    static String[] extractHypixelRankData(JsonObject playerData) {
+        if (playerData == null) {
+            return new String[]{"Default", "", ""};
+        }
+
         // Extract colors first
-        String rankPlusColor = playerData.has("rankPlusColor") ? playerData.get("rankPlusColor").getAsString() : "";
-        String monthlyRankColor = playerData.has("monthlyRankColor") ? playerData.get("monthlyRankColor").getAsString() : "";
+        String rankPlusColor = playerData.has("rankPlusColor") && !playerData.get("rankPlusColor").isJsonNull()
+                ? playerData.get("rankPlusColor").getAsString() : "";
+        String monthlyRankColor = playerData.has("monthlyRankColor") && !playerData.get("monthlyRankColor").isJsonNull()
+                ? playerData.get("monthlyRankColor").getAsString() : "";
 
         // STAFF is authoritative even when an older purchase-rank prefix/field is also present.
-        if (playerData.has("rank") && "STAFF".equals(playerData.get("rank").getAsString())) {
+        if (playerData.has("rank") && !playerData.get("rank").isJsonNull()
+                && "STAFF".equals(playerData.get("rank").getAsString())) {
             return new String[]{"STAFF", "", ""};
         }
-        
+
         // Check for special prefixes first
-        if (playerData.has("prefix")) {
+        if (playerData.has("prefix") && !playerData.get("prefix").isJsonNull()) {
             String prefix = playerData.get("prefix").getAsString();
             if (prefix.contains("MOJANG")) {
                 return new String[]{"MOJANG", "", ""};
@@ -1254,15 +1333,16 @@ public class TeamSpamManager {
                 return new String[]{"OWNER", "", ""};
             }
         }
-        
+
         // Check for special ranks
-        if (playerData.has("rank")) {
+        if (playerData.has("rank") && !playerData.get("rank").isJsonNull()) {
             String rank = playerData.get("rank").getAsString();
             if (rank.equals("YOUTUBER")) {
                 return new String[]{"YOUTUBER", "", ""};
             } else if (rank.equals("ADMIN")) {
                 // Check if it's actually OWNER based on prefix
-                if (playerData.has("prefix") && playerData.get("prefix").getAsString().contains("OWNER")) {
+                if (playerData.has("prefix") && !playerData.get("prefix").isJsonNull()
+                        && playerData.get("prefix").getAsString().contains("OWNER")) {
                     return new String[]{"OWNER", "", ""};
                 }
                 return new String[]{"ADMIN", "", ""};
@@ -1272,17 +1352,17 @@ public class TeamSpamManager {
                 return new String[]{"MVP++", rankPlusColor, monthlyRankColor};
             }
         }
-        
+
         // Check for MVP++ (monthly rank)
-        if (playerData.has("monthlyPackageRank")) {
+        if (playerData.has("monthlyPackageRank") && !playerData.get("monthlyPackageRank").isJsonNull()) {
             String monthlyRank = playerData.get("monthlyPackageRank").getAsString();
             if (monthlyRank.equals("SUPERSTAR")) {
                 return new String[]{"MVP++", rankPlusColor, monthlyRankColor};
             }
         }
-        
+
         // Check new package rank system
-        if (playerData.has("newPackageRank")) {
+        if (playerData.has("newPackageRank") && !playerData.get("newPackageRank").isJsonNull()) {
             String packageRank = playerData.get("newPackageRank").getAsString();
             if (packageRank.equals("MVP_PLUS")) {
                 return new String[]{"MVP+", rankPlusColor, ""};
@@ -1294,9 +1374,9 @@ public class TeamSpamManager {
                 return new String[]{"VIP", "", ""};
             }
         }
-        
+
         // Check old package rank system (fallback)
-        if (playerData.has("packageRank")) {
+        if (playerData.has("packageRank") && !playerData.get("packageRank").isJsonNull()) {
             String packageRank = playerData.get("packageRank").getAsString();
             if (packageRank.equals("MVP_PLUS")) {
                 return new String[]{"MVP+", rankPlusColor, ""};
@@ -1308,7 +1388,7 @@ public class TeamSpamManager {
                 return new String[]{"VIP", "", ""};
             }
         }
-        
+
         return new String[]{"Default", "", ""};
     }
     
@@ -1441,7 +1521,8 @@ public class TeamSpamManager {
         
         int processed = 0;
         long windowStart = System.currentTimeMillis();
-        for (Player player : players) {
+        List<Player> snapshot = getPlayersSnapshot();
+        for (Player player : snapshot) {
             long iterationStartNs = System.nanoTime();
             try {
                 String uuid = player.getUuid();
@@ -1455,12 +1536,16 @@ public class TeamSpamManager {
                     // Player has changed their name
                     System.out.println("[TeamSpamManager] Player name changed: " + oldUsername + " -> " + currentUsername);
                     player.username = currentUsername; // Update the name
+                    player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
+                    publishRankToTabStatsCache(player);
                     updatedCount++;
                 } else if (currentUsername != null) {
                     // Even if the name matches strictly, ensure capitalization is correct
                     if (!currentUsername.equals(player.username)) {
                         System.out.println("[TeamSpamManager] Fixing capitalization: " + player.username + " -> " + currentUsername);
                         player.username = currentUsername;
+                        player.setLastProfileUpdatedTimestamp(System.currentTimeMillis());
+                        publishRankToTabStatsCache(player);
                         updatedCount++;
                     }
                 }
@@ -1491,5 +1576,356 @@ public class TeamSpamManager {
         
         return "Checked " + checkedCount + " players: " + updatedCount + " had name changes and were updated." +
                (errorCount > 0 ? " " + errorCount + " errors occurred." : "");
+    }
+
+    /**
+     * Passively updates matching Teams Nick Finder entries from already-fetched GoStats leaderboard rows.
+     * Never performs network requests or creates a default list if the user has no saved list yet.
+     */
+    public static boolean syncFromGoStatsLeaderboardPlayers(List<GoStatsLeaderboardClient.Player> dbPlayers) {
+        if (dbPlayers == null || dbPlayers.isEmpty()) {
+            return false;
+        }
+        boolean anyChanged = false;
+        synchronized (LIST_LOCK) {
+            if (!ensureLoadedIfExistsLocked() || players.isEmpty()) {
+                return false;
+            }
+            Map<String, Player> byUuid = buildUuidIndexLocked();
+            if (byUuid.isEmpty()) {
+                return false;
+            }
+            for (GoStatsLeaderboardClient.Player dbPlayer : dbPlayers) {
+                if (dbPlayer == null) {
+                    continue;
+                }
+                Player target = byUuid.get(normalizeUuid(dbPlayer.uuid));
+                if (target == null) {
+                    continue;
+                }
+                String normalizedRank = normalizeExternalRank(dbPlayer.rankDisplay, dbPlayer.rankTag);
+                long observedAtMs = parseIsoTimestampMs(dbPlayer.fetchedAt);
+                if (applyExternalObservationLocked(target, dbPlayer.username, normalizedRank,
+                        dbPlayer.rankPlusColor, dbPlayer.monthlyRankColor, observedAtMs)) {
+                    anyChanged = true;
+                }
+            }
+        }
+        if (anyChanged) {
+            schedulePassiveSave();
+        }
+        return anyChanged;
+    }
+
+    /**
+     * Passively updates a matching Teams Nick Finder entry from a {@code /blitz/data/player/<uuid>} payload.
+     */
+    public static boolean syncFromGoStatsPlayerJson(JsonObject root) {
+        if (root == null) {
+            return false;
+        }
+        String uuid = jsonString(root, "uuid");
+        if (normalizeUuid(uuid).isEmpty()) {
+            return false;
+        }
+        String username = jsonString(root, "username");
+        long observedAtMs = parseIsoTimestampMs(jsonString(root, "fetched_at"));
+        String rankDisplay = "";
+        String rankTag = "";
+        String rankPlusColor = "";
+        String monthlyRankColor = "";
+        if (root.has("rank_info") && root.get("rank_info").isJsonObject()) {
+            JsonObject rankInfo = root.getAsJsonObject("rank_info");
+            rankDisplay = jsonString(rankInfo, "display");
+            rankTag = jsonString(rankInfo, "tag");
+            rankPlusColor = jsonString(rankInfo, "rank_plus_color");
+            monthlyRankColor = jsonString(rankInfo, "monthly_rank_color");
+        }
+        String normalizedRank = normalizeExternalRank(rankDisplay, rankTag);
+
+        boolean changed;
+        synchronized (LIST_LOCK) {
+            if (!ensureLoadedIfExistsLocked() || players.isEmpty()) {
+                return false;
+            }
+            Player target = findPlayerByNormalizedUuidLocked(normalizeUuid(uuid));
+            if (target == null) {
+                return false;
+            }
+            changed = applyExternalObservationLocked(target, username, normalizedRank,
+                    rankPlusColor, monthlyRankColor, observedAtMs);
+        }
+        if (changed) {
+            schedulePassiveSave();
+        }
+        return changed;
+    }
+
+    /**
+     * Passively updates a matching Teams Nick Finder entry from an already-fetched Hypixel {@code player} object.
+     */
+    public static boolean syncFromHypixelPlayer(JsonObject playerData) {
+        if (playerData == null) {
+            return false;
+        }
+        String normalizedUuid = normalizeUuid(jsonString(playerData, "uuid"));
+        if (normalizedUuid.isEmpty()) {
+            return false;
+        }
+        String username = jsonString(playerData, "displayname");
+        String[] rankData = extractHypixelRankData(playerData);
+        String normalizedRank = rankData != null && rankData.length > 0 ? rankData[0] : "";
+        String rankPlusColor = rankData != null && rankData.length > 1 ? rankData[1] : "";
+        String monthlyRankColor = rankData != null && rankData.length > 2 ? rankData[2] : "";
+        long observedAtMs = HypixelPlayerRequests.observedAt(playerData);
+        if (observedAtMs <= 0L) {
+            observedAtMs = System.currentTimeMillis();
+        }
+
+        boolean changed;
+        synchronized (LIST_LOCK) {
+            if (!ensureLoadedIfExistsLocked() || players.isEmpty()) {
+                return false;
+            }
+            Player target = findPlayerByNormalizedUuidLocked(normalizedUuid);
+            if (target == null) {
+                return false;
+            }
+            changed = applyExternalObservationLocked(target, username, normalizedRank,
+                    rankPlusColor, monthlyRankColor, observedAtMs);
+        }
+        if (changed) {
+            schedulePassiveSave();
+        }
+        return changed;
+    }
+
+    private static boolean ensureLoadedIfExistsLocked() {
+        if (loaded) {
+            return true;
+        }
+        if (!teamSpamPlayersFile().isFile()) {
+            return false;
+        }
+        loadPlayers();
+        return loaded;
+    }
+
+    private static Map<String, Player> buildUuidIndexLocked() {
+        Map<String, Player> index = new HashMap<>(players.size());
+        for (Player player : players) {
+            if (player == null) {
+                continue;
+            }
+            String key = normalizeUuid(player.getUuid());
+            if (!key.isEmpty() && !index.containsKey(key)) {
+                index.put(key, player);
+            }
+        }
+        return index;
+    }
+
+    private static Player findPlayerByNormalizedUuidLocked(String normalizedUuid) {
+        if (normalizedUuid == null || normalizedUuid.isEmpty()) {
+            return null;
+        }
+        for (Player player : players) {
+            if (player != null && normalizedUuid.equals(normalizeUuid(player.getUuid()))) {
+                return player;
+            }
+        }
+        return null;
+    }
+
+    private static boolean applyExternalObservationLocked(Player target, String rawUsername, String normalizedRank,
+                                                          String rawPlusColor, String rawMonthlyColor,
+                                                          long observedAtMs) {
+        if (target == null) {
+            return false;
+        }
+        long currentUpdatedAt = target.getLastProfileUpdatedTimestamp();
+        if (currentUpdatedAt > 0L && (observedAtMs <= 0L || observedAtMs < currentUpdatedAt)) {
+            return false;
+        }
+
+        boolean changed = false;
+        String cleanUsername = rawUsername == null ? "" : rawUsername.trim();
+        if (!cleanUsername.isEmpty() && !"Unknown".equalsIgnoreCase(cleanUsername)
+                && !cleanUsername.equals(target.getUsername())) {
+            target.username = cleanUsername;
+            changed = true;
+        }
+
+        if (normalizedRank != null && !normalizedRank.isEmpty()) {
+            boolean newHasMvpPlusPlus = "MVP++".equals(normalizedRank);
+            String newPlusColor = ("MVP++".equals(normalizedRank) || "MVP+".equals(normalizedRank))
+                    ? normalizeColorName(rawPlusColor) : "";
+            String newMonthlyColor = newHasMvpPlusPlus ? normalizeColorName(rawMonthlyColor) : "";
+            String existingRank = target.getRank() == null ? "" : target.getRank();
+            String existingPlusColor = target.getRankPlusColor() == null ? "" : target.getRankPlusColor();
+            String existingMonthlyColor = target.getMonthlyRankColor() == null ? "" : target.getMonthlyRankColor();
+            if (!normalizedRank.equals(existingRank)
+                    || newHasMvpPlusPlus != target.hasMVPPlusPlus()
+                    || !newPlusColor.equals(existingPlusColor)
+                    || !newMonthlyColor.equals(existingMonthlyColor)) {
+                applyHypixelRankFields(target, normalizedRank, newPlusColor, newMonthlyColor, newHasMvpPlusPlus);
+                changed = true;
+            }
+        }
+
+        if (observedAtMs > currentUpdatedAt) {
+            target.setLastProfileUpdatedTimestamp(observedAtMs);
+        }
+        if (changed) {
+            publishRankToTabStatsCache(target);
+        }
+        return changed;
+    }
+
+    static String normalizeExternalRank(String rawRank, String rawTag) {
+        String normalized = normalizeRankToken(rawRank);
+        if (!normalized.isEmpty()) {
+            return normalized;
+        }
+        return normalizeRankToken(rawTag);
+    }
+
+    private static String normalizeRankToken(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String cleaned = raw.replaceAll("\u00A7[0-9A-FK-ORa-fk-or]", "")
+                .replace("[", "")
+                .replace("]", "")
+                .trim()
+                .toUpperCase(Locale.ROOT);
+        if (cleaned.isEmpty()) {
+            return "";
+        }
+        switch (cleaned) {
+            case "MVP++":
+            case "MVP_PLUS_PLUS":
+            case "SUPERSTAR":
+                return "MVP++";
+            case "MVP+":
+            case "MVP_PLUS":
+                return "MVP+";
+            case "MVP":
+                return "MVP";
+            case "VIP+":
+            case "VIP_PLUS":
+                return "VIP+";
+            case "VIP":
+                return "VIP";
+            case "YOUTUBER":
+            case "YOUTUBE":
+                return "YOUTUBER";
+            case "STAFF":
+            case "\u12DE":
+                return "STAFF";
+            case "OWNER":
+                return "OWNER";
+            case "ADMIN":
+                return "ADMIN";
+            case "GM":
+            case "GAME_MASTER":
+                return "GM";
+            case "MOJANG":
+                return "MOJANG";
+            case "EVENTS":
+                return "EVENTS";
+            case "INNIT":
+                return "INNIT";
+            case "DEFAULT":
+            case "NONE":
+            case "NORMAL":
+            case "UNRANKED":
+            case "NON":
+                return "Default";
+            default:
+                return "";
+        }
+    }
+
+    private static String normalizeColorName(String color) {
+        if (color == null) {
+            return "";
+        }
+        return color.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String normalizeUuid(String uuid) {
+        if (uuid == null) {
+            return "";
+        }
+        String normalized = uuid.replace("-", "").trim().toLowerCase(Locale.ROOT);
+        return normalized.matches("[a-f0-9]{32}") ? normalized : "";
+    }
+
+    private static long parseIsoTimestampMs(String timestamp) {
+        if (timestamp == null || timestamp.trim().isEmpty()) {
+            return 0L;
+        }
+        try {
+            return OffsetDateTime.parse(timestamp.trim()).toInstant().toEpochMilli();
+        } catch (Exception ignored) {
+            try {
+                return Instant.parse(timestamp.trim()).toEpochMilli();
+            } catch (Exception ignoredAgain) {
+                return 0L;
+            }
+        }
+    }
+
+    private static String jsonString(JsonObject object, String key) {
+        if (object == null || key == null || !object.has(key) || object.get(key).isJsonNull()) {
+            return "";
+        }
+        try {
+            return object.get(key).getAsString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static void schedulePassiveSave() {
+        synchronized (LIST_LOCK) {
+            if (pendingPassiveSave != null) {
+                pendingPassiveSave.cancel(false);
+            }
+            pendingPassiveSave = PASSIVE_SAVE_EXECUTOR.schedule(() -> {
+                synchronized (LIST_LOCK) {
+                    pendingPassiveSave = null;
+                }
+                savePlayers();
+                notifyGUIRefresh();
+            }, PASSIVE_SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    static void flushPendingPassiveSaveForTests() {
+        ScheduledFuture<?> future;
+        synchronized (LIST_LOCK) {
+            future = pendingPassiveSave;
+            if (future != null) {
+                future.cancel(false);
+                pendingPassiveSave = null;
+            }
+        }
+        if (future != null) {
+            savePlayers();
+        }
+    }
+
+    static void resetForTests() {
+        synchronized (LIST_LOCK) {
+            if (pendingPassiveSave != null) {
+                pendingPassiveSave.cancel(false);
+                pendingPassiveSave = null;
+            }
+            players = new ArrayList<>();
+            loaded = false;
+            usingResourceFile = false;
+        }
     }
 }

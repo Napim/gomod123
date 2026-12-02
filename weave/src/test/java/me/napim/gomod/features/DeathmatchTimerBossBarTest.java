@@ -74,6 +74,36 @@ public final class DeathmatchTimerBossBarTest {
                 Arrays.asList("game end: 22s", "kills: 1", "players: 2"),
                 false));
 
+        assertEquals(60_000L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz",
+                Arrays.asList("game end 01:00", "kills: 1", "players: 2"),
+                false));
+
+        assertEquals(22_000L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz",
+                Arrays.asList("game end 22s", "kills: 1", "players: 2"),
+                false));
+
+        assertEquals(15_000L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz",
+                Arrays.asList("game end: 00 : 15", "kills: 1", "players: 2"),
+                false));
+
+        assertEquals(45_000L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz",
+                Arrays.asList("next event:", "game end:", "00:45", "kills: 2", "kit: knight"),
+                false));
+
+        assertEquals(30_000L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz",
+                Arrays.asList("game end", "0:30", "kills: 2", "kit: knight"),
+                false));
+
+        assertEquals(-1L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz",
+                Arrays.asList("game over!", "game end:", "00:05", "kills: 2", "kit: knight"),
+                false));
+
         assertEquals(25_000L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
                 "replay", "replay",
                 Arrays.asList("replay from xyz", "game end: 00:25", "kills: 2", "kit: knight"),
@@ -93,6 +123,19 @@ public final class DeathmatchTimerBossBarTest {
                 "blitz lobby", "lobby",
                 Collections.singletonList("game end: 00:25"),
                 false));
+    }
+
+    @Test
+    public void countdownSurvivesHypixelScoreEntryDecorations() {
+        // Captured via /sdebug: the emoji is the score entry between the team prefix and suffix.
+        assertEquals(148_000L, GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz", Collections.singletonList("game end: 02:2\uD83D\uDC7D8"), false));
+
+        long remaining = GameContext.parseBlitzGameEndRemainingMsFromSidebar(
+                "blitz sg", "blitz", Collections.singletonList("game end: 00:2\uD83D\uDC7D8"), false);
+        assertTrue("The in-threshold countdown must reach the overlay", DeathmatchTimerBossBar.updateFromParsedSidebar(
+                new Object(), true, remaining, 60, 1_000L, sink));
+        assertEquals("\u00a76Game End: \u00a7e0:28", sink.bossName);
     }
 
     @Test

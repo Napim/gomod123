@@ -93,7 +93,7 @@ public final class NametagFogState {
 
         private static Snapshot capture() {
             try {
-                FOG_COLOR_BUFFER.clear();
+                ((java.nio.Buffer) FOG_COLOR_BUFFER).clear();
                 GL11.glGetFloat(GL11.GL_FOG_COLOR, FOG_COLOR_BUFFER);
                 return new Snapshot(GL11.glIsEnabled(GL11.GL_FOG), GL11.glGetInteger(GL11.GL_FOG_MODE),
                         GL11.glGetFloat(GL11.GL_FOG_START), GL11.glGetFloat(GL11.GL_FOG_END),
@@ -121,8 +121,9 @@ public final class NametagFogState {
                 GL11.glFogf(GL11.GL_FOG_START, start);
                 GL11.glFogf(GL11.GL_FOG_END, end);
                 GL11.glFogf(GL11.GL_FOG_DENSITY, density);
-                FOG_COLOR_BUFFER.clear();
-                FOG_COLOR_BUFFER.put(red).put(green).put(blue).put(alpha).flip();
+                ((java.nio.Buffer) FOG_COLOR_BUFFER).clear();
+                FOG_COLOR_BUFFER.put(red).put(green).put(blue).put(alpha);
+                ((java.nio.Buffer) FOG_COLOR_BUFFER).flip();
                 GL11.glFog(GL11.GL_FOG_COLOR, FOG_COLOR_BUFFER);
             } catch (Throwable ignored) {
             }

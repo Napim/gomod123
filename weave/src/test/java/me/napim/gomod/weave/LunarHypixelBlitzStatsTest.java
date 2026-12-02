@@ -40,6 +40,20 @@ public final class LunarHypixelBlitzStatsTest {
     }
 
     @Test
+    public void playerNameBeginningWithWinnerCannotEndAMatch() {
+        Object world = new Object();
+        Object model = new Object();
+        assertTrue(LunarHypixelBlitzStatsBridge.shouldStartBlitzSessionInternal(model,
+                "Blitz Survival Games", "WAITING", world, "blitzsg", false, false, "solo_normal", 1000L));
+        assertEquals("NONE", LunarHypixelBlitzStatsBridge.classifyBlitzEventInternal(model,
+                "WinnerFox was killed by Steve!", world, "blitzsg", "LocalPlayer", "solo_normal", 2000L));
+        assertEquals("NONE", LunarHypixelBlitzStatsBridge.classifyBlitzEventInternal(model,
+                "Winner was killed by Steve!", world, "blitzsg", "LocalPlayer", "solo_normal", 2500L));
+        assertEquals("WIN", LunarHypixelBlitzStatsBridge.classifyBlitzEventInternal(model,
+                "Winner - LocalPlayer (Pigman X)", world, "blitzsg", "LocalPlayer", "solo_normal", 3000L));
+    }
+
+    @Test
     public void detailsBuilderTransformAndNameSupplierFixFallbackName() throws Exception {
         byte[] transformed = LunarHypixelBlitzStatsTransform.transform(MODULE_BASE, syntheticModuleBaseClass());
         assertNotNull("MODULE_BASE transform must succeed", transformed);
@@ -109,7 +123,7 @@ public final class LunarHypixelBlitzStatsTest {
 
     @Test
     public void realLunarJarTransformsCleanlyWhenPresent() throws Exception {
-        File lunarJar = new File("C:/Users/admin0/.lunarclient/offline/multiver/lunar.jar");
+        File lunarJar = new File(System.getProperty("user.home"), ".lunarclient/offline/multiver/lunar.jar");
         if (!lunarJar.isFile()) return;
 
         List<String> transformedNames = new ArrayList<>();

@@ -1485,6 +1485,13 @@ public final class LunarNametagCompatibility {
             return null;
         }
         if (mc.thePlayer != null && uuid.equals(mc.thePlayer.getUniqueID())) return mc.thePlayer;
+        // Lunar normally dispatches the event inside the player's current render. Use that
+        // entity if it is still loaded, and fall back to the world list for other callers.
+        EntityPlayer rendering = LunarCosmeticRenderContext.currentPlayer();
+        if (rendering != null && rendering.worldObj == mc.theWorld && uuid.equals(rendering.getUniqueID())
+                && mc.theWorld.getEntityByID(rendering.getEntityId()) == rendering) {
+            return rendering;
+        }
         for (Object value : mc.theWorld.playerEntities) {
             if (value instanceof EntityPlayer) {
                 EntityPlayer player = (EntityPlayer) value;

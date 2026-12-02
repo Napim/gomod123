@@ -2,6 +2,7 @@ package me.napim.gomod.features;
 
 import me.napim.gomod.util.HudGlState;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.entity.Entity;
@@ -57,6 +58,16 @@ public final class HorseDonkeyTracker {
     private static long lastTeleportSoundMs = 0L;
     /** False until we have stored at least one real mount position; avoids false teleports when lastMount was never initialized. */
     private static boolean hasSealedLastMountSample = false;
+
+    private static World mountLookupCacheWorld = null;
+    private static long mountLookupCacheTick = Long.MIN_VALUE;
+    private static EntityHorse mountLookupCacheEntity = null;
+    private static long lastFormattedDistTenths = Long.MIN_VALUE;
+    private static FontRenderer lastFormattedDistFr = null;
+    private static String lastFormattedDistValue = null;
+    private static int lastFormattedDistWidth = 0;
+    private static FontRenderer lastBlocksTextFr = null;
+    private static int lastBlocksTextWidth = -1;
 
     private HorseDonkeyTracker() {
     }
@@ -268,24 +279,44 @@ public final class HorseDonkeyTracker {
             return;
         }
 
+        FontRenderer fr = mc.fontRendererObj;
         String title = mountLabel + " distance";
-        String valueText = formatDistance(distance);
+        long distTenths = Math.round(Math.max(0.0D, distance) * 10.0D);
+        String valueText;
+        int valueWidth;
+        if (distTenths == lastFormattedDistTenths && fr == lastFormattedDistFr && lastFormattedDistValue != null) {
+            valueText = lastFormattedDistValue;
+            valueWidth = lastFormattedDistWidth;
+        } else {
+            valueText = formatMountDistance(distance);
+            valueWidth = fr.getStringWidth(valueText);
+            lastFormattedDistTenths = distTenths;
+            lastFormattedDistFr = fr;
+            lastFormattedDistValue = valueText;
+            lastFormattedDistWidth = valueWidth;
+        }
         String blocksText = " blocks";
+        int blocksWidth;
+        if (fr == lastBlocksTextFr && lastBlocksTextWidth >= 0) {
+            blocksWidth = lastBlocksTextWidth;
+        } else {
+            blocksWidth = fr.getStringWidth(blocksText);
+            lastBlocksTextFr = fr;
+            lastBlocksTextWidth = blocksWidth;
+        }
         int titleColor = hudTextColor(ConfigManager.getHorseDonkeyHudTitleColor());
         int valueColor = hudTextColor(ConfigManager.getHorseDonkeyHudValueColor());
         int blocksColor = hudTextColor(ConfigManager.getHorseDonkeyHudBlocksColor());
 
-        int[] size = measureDistancePanelSize(mc, mountLabel, distance);
-        int width = size[0];
-        int height = size[1];
         int padding = 4;
-        int titleWidth = mc.fontRendererObj.getStringWidth(title);
-        int iconSize = Math.max(14, mc.fontRendererObj.FONT_HEIGHT + 5);
+        int titleWidth = fr.getStringWidth(title);
+        int iconSize = Math.max(14, fr.FONT_HEIGHT + 5);
         int rowGap = 3;
-        int distanceWidth = mc.fontRendererObj.getStringWidth(valueText)
-                + mc.fontRendererObj.getStringWidth(blocksText);
+        int distanceWidth = valueWidth + blocksWidth;
         int rowWidth = iconSize + rowGap + distanceWidth;
-        int rowHeight = Math.max(iconSize, mc.fontRendererObj.FONT_HEIGHT);
+        int rowHeight = Math.max(iconSize, fr.FONT_HEIGHT);
+        int width = Math.max(titleWidth, rowWidth) + padding * 2;
+        int height = padding * 2 + fr.FONT_HEIGHT + 2 + rowHeight;
 
         GlStateManager.pushMatrix();
         GlStateManager.translate(panelX, panelY, 0.0F);
@@ -300,22 +331,24 @@ public final class HorseDonkeyTracker {
 
         int titleX = panelX + (width - titleWidth) / 2;
         int titleY = panelY + padding;
-        int rowTop = titleY + mc.fontRendererObj.FONT_HEIGHT + 2;
+        int rowTop = titleY + fr.FONT_HEIGHT + 2;
         int rowLeft = panelX + (width - rowWidth) / 2;
         int cursorTopY = rowTop + (rowHeight - iconSize) / 2;
         int cursorCenterX = rowLeft + iconSize / 2;
         int distanceX = rowLeft + iconSize + rowGap;
-        int distanceY = rowTop + (rowHeight - mc.fontRendererObj.FONT_HEIGHT) / 2;
+        int distanceY = rowTop + (rowHeight - fr.FONT_HEIGHT) / 2;
 
         HudGlState.restoreForOverlayText();
-        HudModuleTextDraw.draw(mc.fontRendererObj, title, titleX, titleY, titleColor, textShadow);
+        HudModuleTextDraw.draw(fr, title, titleX, titleY, titleColor, textShadow);
         if (cursorAngleDeg != null) {
             PlayerTarget.renderShareInvDirectionCursor(mc, cursorCenterX, cursorTopY, iconSize, cursorAngleDeg, false);
-            HudGlState.restoreForOverlayText();
+            GlStateManager.enableTexture2D();
+            GlStateManager.enableBlend();
+            GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+            GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
         }
-        HudModuleTextDraw.draw(mc.fontRendererObj, valueText, distanceX, distanceY, valueColor, textShadow);
-        HudModuleTextDraw.draw(mc.fontRendererObj, blocksText,
-                distanceX + mc.fontRendererObj.getStringWidth(valueText), distanceY, blocksColor, textShadow);
+        HudModuleTextDraw.draw(fr, valueText, distanceX, distanceY, valueColor, textShadow);
+        HudModuleTextDraw.draw(fr, blocksText, distanceX + valueWidth, distanceY, blocksColor, textShadow);
         HudEditorBackgroundMask.popTransform();
         GlStateManager.popMatrix();
         HudGlState.restoreForOverlayText();
@@ -402,17 +435,35 @@ public final class HorseDonkeyTracker {
             }
         }
 
+        EntityHorse cachedMount = resolveMountCached(mc);
+        if (cachedMount != null) {
+            return cachedMount;
+        }
+        return null;
+    }
+
+    private static EntityHorse resolveMountCached(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
+            return null;
+        }
+        long tick = mc.theWorld.getTotalWorldTime();
+        if (mountLookupCacheWorld == mc.theWorld && mountLookupCacheTick == tick) {
+            if (mountLookupCacheEntity == null || (!mountLookupCacheEntity.isDead && mountLookupCacheEntity.worldObj == mc.theWorld)) {
+                return mountLookupCacheEntity;
+            }
+        }
+        EntityHorse resolved = null;
         EntityHorse trackedMount = resolveTrackedMount(mc.theWorld);
         if (trackedMount != null && isOwnedByPlayer(mc, trackedMount)) {
-            return trackedMount;
+            resolved = trackedMount;
+        } else {
+            EntityHorse ownedMount = findOwnedMount(mc);
+            resolved = ownedMount != null ? ownedMount : trackedMount;
         }
-
-        EntityHorse ownedMount = findOwnedMount(mc);
-        if (ownedMount != null) {
-            return ownedMount;
-        }
-
-        return trackedMount;
+        mountLookupCacheWorld = mc.theWorld;
+        mountLookupCacheTick = tick;
+        mountLookupCacheEntity = resolved;
+        return resolved;
     }
 
     private static EntityHorse resolveTrackedMount(World world) {
@@ -548,7 +599,14 @@ public final class HorseDonkeyTracker {
     }
 
     private static String formatDistance(double distance) {
-        return String.format("%.1f", Math.max(0.0D, distance));
+        return formatMountDistance(distance);
+    }
+
+    static String formatMountDistance(double distance) {
+        long tenths = Math.round(Math.max(0.0D, distance) * 10.0D);
+        StringBuilder sb = new StringBuilder(10);
+        sb.append(tenths / 10L).append('.').append(tenths % 10L);
+        return sb.toString();
     }
 
     private static void rememberTrackedMount(EntityHorse mount) {
@@ -574,6 +632,9 @@ public final class HorseDonkeyTracker {
     private static void clearRuntimeState() {
         clearTrackingReference();
         lastTeleportSoundMs = 0L;
+        mountLookupCacheWorld = null;
+        mountLookupCacheTick = Long.MIN_VALUE;
+        mountLookupCacheEntity = null;
     }
 
     private static Object invokeNoArg(EntityHorse horse, String methodName) {

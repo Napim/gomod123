@@ -542,13 +542,13 @@ public abstract class RendererLivingEntityMixin {
     private static void gomod$invokeRenderLivingAtProfiled(
             net.minecraft.client.renderer.entity.RendererLivingEntity self,
             EntityLivingBase entity, double x, double y, double z) {
-        if (!(entity instanceof EntityPlayer)) {
+        if (!(entity instanceof EntityPlayer) || !RenderProfiler.isDeepPlayerHookMode()) {
             ((RendererLivingEntityInvoker) self).gomod$invokeRenderLivingAt(entity, x, y, z);
             return;
         }
         boolean bypass = RenderProfiler.shouldBypassPlayerHooks();
-        String section = "DeepPlayer.RendererLivingEntity.renderLivingAt."
-                + (bypass ? "bypassed" : "active");
+        String section = bypass ? "DeepPlayer.RendererLivingEntity.renderLivingAt.bypassed"
+                : "DeepPlayer.RendererLivingEntity.renderLivingAt.active";
         long start = RenderProfiler.beginDeep(section);
         try {
             ((RendererLivingEntityInvoker) self).gomod$invokeRenderLivingAt(entity, x, y, z);

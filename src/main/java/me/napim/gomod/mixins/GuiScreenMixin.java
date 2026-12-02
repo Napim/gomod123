@@ -6,6 +6,7 @@ import me.napim.gomod.features.ConfigManager;
 import me.napim.gomod.features.HudEditorCenterGuides;
 import me.napim.gomod.features.DisguiseRenamedItemMasker;
 import me.napim.gomod.features.GomodMenuSettings;
+import me.napim.gomod.features.PauseMenuButtonFallback;
 import me.napim.gomod.features.GomodSocialMainMenuNotifications;
 import me.napim.gomod.features.TooltipCaptureHooks;
 import me.napim.gomod.gui.GomodMenuCloseAnim;
@@ -47,6 +48,12 @@ public class GuiScreenMixin {
     @Shadow
     protected List<GuiButton> buttonList;
 
+    @Unique
+    private GuiButton gomod$pauseMenuButton;
+
+    @Unique
+    private boolean gomod$pauseMenuButtonRemovedForDraw;
+
     @Inject(method = {"handleMouseInput", "func_146274_d"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void gomod$giftNotificationInput(CallbackInfo ci) {
         if(me.napim.gomod.features.LunarFitNotifications.handleMouseEvent(org.lwjgl.input.Mouse.getEventX(),
@@ -72,6 +79,28 @@ public class GuiScreenMixin {
                 return;
             }
         }
+    }
+
+    /** Handles OneClient-style pause screens that replace the vanilla button rendering path. */
+    @Inject(method = {"mouseClicked", "func_73864_a"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void gomod$openMenuFromPauseOverlay(int mouseX, int mouseY, int mouseButton, CallbackInfo ci) {
+        if (mouseButton != 0) {
+            return;
+        }
+        GuiScreen self = (GuiScreen) (Object) this;
+        if (!PauseMenuButtonFallback.isLikelyPauseMenuScreen(self, buttonList)) {
+            return;
+        }
+        GuiButton button = gomod$resolvePauseMenuButton(self);
+        if (button == null || !button.mousePressed(Minecraft.getMinecraft(), mouseX, mouseY)) {
+            return;
+        }
+        try {
+            button.playPressSound(Minecraft.getMinecraft().getSoundHandler());
+        } catch (Throwable ignored) {
+        }
+        PauseMenuButtonFallback.openGomodGuiFromPauseButton();
+        ci.cancel();
     }
 
     /**
@@ -181,6 +210,76 @@ public class GuiScreenMixin {
             GomodSocialMainMenuNotifications.renderIfMenu((GuiScreen) (Object) this);
         } catch (Throwable ignored) {
         }
+        try {
+            gomod$drawPauseMenuButtonOverlay(mouseX, mouseY);
+        } catch (Throwable ignored) {
+            gomod$restorePauseMenuButtonAfterDraw();
+        }
+    }
+
+    @Inject(method = {"drawScreen", "func_73863_a"}, at = @At("HEAD"), require = 0)
+    private void gomod$preparePauseMenuButtonOverlay(int mouseX, int mouseY, float partialTicks, CallbackInfo ci) {
+        GuiScreen self = (GuiScreen) (Object) this;
+        if (!PauseMenuButtonFallback.isLikelyPauseMenuScreen(self, buttonList)) {
+            gomod$pauseMenuButton = null;
+            gomod$pauseMenuButtonRemovedForDraw = false;
+            return;
+        }
+        GuiButton existing = PauseMenuButtonFallback.findGomodButton(buttonList);
+        if (existing != null) {
+            gomod$pauseMenuButton = existing;
+            if (buttonList != null && buttonList.remove(existing)) {
+                gomod$pauseMenuButtonRemovedForDraw = true;
+            }
+        } else {
+            gomod$pauseMenuButtonRemovedForDraw = false;
+            if (gomod$pauseMenuButton == null) {
+                gomod$pauseMenuButton = PauseMenuButtonFallback.createGomodButton(buttonList, width, height);
+            }
+        }
+        if (gomod$pauseMenuButton != null) {
+            PauseMenuButtonFallback.positionGomodButton(gomod$pauseMenuButton, buttonList, width, height);
+        }
+    }
+
+    @Unique
+    private GuiButton gomod$resolvePauseMenuButton(GuiScreen screen) {
+        GuiButton existing = PauseMenuButtonFallback.findGomodButton(buttonList);
+        if (existing != null) {
+            gomod$pauseMenuButton = existing;
+        }
+        if (gomod$pauseMenuButton == null) {
+            gomod$pauseMenuButton = PauseMenuButtonFallback.createGomodButton(buttonList, width, height);
+        }
+        PauseMenuButtonFallback.positionGomodButton(gomod$pauseMenuButton, buttonList, width, height);
+        return gomod$pauseMenuButton;
+    }
+
+    @Unique
+    private void gomod$drawPauseMenuButtonOverlay(int mouseX, int mouseY) {
+        GuiScreen self = (GuiScreen) (Object) this;
+        if (!PauseMenuButtonFallback.isLikelyPauseMenuScreen(self, buttonList)) {
+            gomod$restorePauseMenuButtonAfterDraw();
+            return;
+        }
+        GuiButton button = gomod$resolvePauseMenuButton(self);
+        if (button != null) {
+            button.drawButton(Minecraft.getMinecraft(), mouseX, mouseY);
+            PauseMenuButtonFallback.markPauseMenuOverlayDrawn(self);
+        }
+        gomod$restorePauseMenuButtonAfterDraw();
+    }
+
+    @Unique
+    private void gomod$restorePauseMenuButtonAfterDraw() {
+        if (!gomod$pauseMenuButtonRemovedForDraw || gomod$pauseMenuButton == null || buttonList == null) {
+            gomod$pauseMenuButtonRemovedForDraw = false;
+            return;
+        }
+        if (!buttonList.contains(gomod$pauseMenuButton)) {
+            buttonList.add(gomod$pauseMenuButton);
+        }
+        gomod$pauseMenuButtonRemovedForDraw = false;
     }
 
 }

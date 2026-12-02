@@ -77,6 +77,7 @@ public final class NickRenamedItemScanner {
     private static final int MAX_QUERY_LENGTH = 120;
     private static final int MAX_RAW_QUERY_LENGTH = 512;
     private static final int RESULT_LIMIT = 12;
+    private static final int MAX_LIVE_VERIFY_CANDIDATES = 3;
     private static final long QUERY_CACHE_TTL_MS = 60_000L;
     private static final int QUERY_CACHE_MAX_ENTRIES = 64;
     private static final char[] FORMAT_STYLE_ORDER = {'k', 'l', 'm', 'n', 'o'};
@@ -322,13 +323,36 @@ public final class NickRenamedItemScanner {
         }
     }
 
+    public enum VerificationStatus {
+        VERIFIED,
+        CHANGED,
+        UNVERIFIED
+    }
+
+    public static final class VerificationResult {
+        public final VerificationStatus status;
+        public final String currentItemName;
+        public final String detail;
+
+        public VerificationResult(VerificationStatus status, String currentItemName, String detail) {
+            this.status = status == null ? VerificationStatus.UNVERIFIED : status;
+            this.currentItemName = currentItemName == null ? "" : currentItemName;
+            this.detail = detail == null ? "" : detail;
+        }
+    }
+
     private static final class CachedLookup {
         final long fetchedAtMs;
         final SearchResponse response;
+        final Map<String, VerificationResult> verifications;
 
-        CachedLookup(long fetchedAtMs, SearchResponse response) {
+        CachedLookup(long fetchedAtMs, SearchResponse response,
+                     Map<String, VerificationResult> verifications) {
             this.fetchedAtMs = fetchedAtMs;
             this.response = response;
+            this.verifications = verifications == null
+                    ? Collections.<String, VerificationResult>emptyMap()
+                    : verifications;
         }
     }
 
@@ -1146,7 +1170,7 @@ public final class NickRenamedItemScanner {
         StringBuilder prefix = new StringBuilder();
         prefix.append(Main.CHAT_PREFIX)
                 .append("\u00a7eNick ")
-                .append("\u00a7f").append(nick.displayNick);
+                .append("\u00a7c").append(nick.displayNick);
         if (nick.realIgn != null && !nick.realIgn.isEmpty()) {
             prefix.append("\u00a77 (")
                     .append("\u00a76").append(nick.realIgn)
@@ -1169,23 +1193,183 @@ public final class NickRenamedItemScanner {
     }
 
     private static IChatComponent toChatComponent(ChatActionSpec spec) {
-        IChatComponent root = new ChatComponentText(spec.prefixText);
+        IChatComponent root = new ChatComponentText("");
+        if (spec.prefixText != null && !spec.prefixText.isEmpty()) {
+            appendLegacyStyledComponents(root, spec.prefixText, null, null);
+        }
         if (spec.linkText != null && !spec.linkText.isEmpty()) {
-            IChatComponent button = new ChatComponentText(spec.linkText);
-            ChatStyle style = new ChatStyle();
-            if (spec.clickCommand != null && !spec.clickCommand.isEmpty()) {
-                style.setChatClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, spec.clickCommand));
-            }
-            if (spec.hoverText != null && !spec.hoverText.isEmpty()) {
-                style.setChatHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ChatComponentText(spec.hoverText)));
-            }
-            button.setChatStyle(style);
-            root.appendSibling(button);
+            ClickEvent clickEvent = (spec.clickCommand != null && !spec.clickCommand.isEmpty())
+                    ? new ClickEvent(ClickEvent.Action.RUN_COMMAND, spec.clickCommand)
+                    : null;
+            HoverEvent hoverEvent = (spec.hoverText != null && !spec.hoverText.isEmpty())
+                    ? new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ChatComponentText(spec.hoverText))
+                    : null;
+            appendLegacyStyledComponents(root, spec.linkText, clickEvent, hoverEvent);
         }
         if (spec.suffixText != null && !spec.suffixText.isEmpty()) {
-            root.appendSibling(new ChatComponentText(spec.suffixText));
+            appendLegacyStyledComponents(root, spec.suffixText, null, null);
         }
         return root;
+    }
+
+    static final class LegacyStyleRun {
+        final String text;
+        final char colorCode;
+        final boolean obfuscated;
+        final boolean bold;
+        final boolean strikethrough;
+        final boolean underlined;
+        final boolean italic;
+
+        LegacyStyleRun(String text, char colorCode, boolean obfuscated, boolean bold,
+                       boolean strikethrough, boolean underlined, boolean italic) {
+            this.text = text;
+            this.colorCode = colorCode;
+            this.obfuscated = obfuscated;
+            this.bold = bold;
+            this.strikethrough = strikethrough;
+            this.underlined = underlined;
+            this.italic = italic;
+        }
+    }
+
+    /**
+     * Parses legacy {@code §}-formatted text into plain-text style runs with explicit color and
+     * formatting flags so Minecraft's line wrapper preserves style across line breaks.
+     */
+    static List<LegacyStyleRun> parseLegacyStyleRuns(String legacyText) {
+        if (legacyText == null || legacyText.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<LegacyStyleRun> runs = new ArrayList<LegacyStyleRun>();
+        char colorCode = 0;
+        boolean obfuscated = false;
+        boolean bold = false;
+        boolean strikethrough = false;
+        boolean underlined = false;
+        boolean italic = false;
+        StringBuilder buf = new StringBuilder();
+
+        for (int i = 0; i < legacyText.length(); i++) {
+            char ch = legacyText.charAt(i);
+            if (ch == '\u00a7' && i + 1 < legacyText.length()) {
+                char code = Character.toLowerCase(legacyText.charAt(i + 1));
+                boolean isColor = isLegacyColorCode(code);
+                if (isColor || code == 'k' || code == 'l' || code == 'm'
+                        || code == 'n' || code == 'o' || code == 'r') {
+                    if (buf.length() > 0) {
+                        runs.add(new LegacyStyleRun(buf.toString(), colorCode, obfuscated, bold,
+                                strikethrough, underlined, italic));
+                        buf.setLength(0);
+                    }
+                    if (isColor) {
+                        colorCode = code;
+                        obfuscated = false;
+                        bold = false;
+                        strikethrough = false;
+                        underlined = false;
+                        italic = false;
+                    } else if (code == 'k') {
+                        obfuscated = true;
+                    } else if (code == 'l') {
+                        bold = true;
+                    } else if (code == 'm') {
+                        strikethrough = true;
+                    } else if (code == 'n') {
+                        underlined = true;
+                    } else if (code == 'o') {
+                        italic = true;
+                    } else {
+                        colorCode = 0;
+                        obfuscated = false;
+                        bold = false;
+                        strikethrough = false;
+                        underlined = false;
+                        italic = false;
+                    }
+                    i++;
+                    continue;
+                }
+            }
+            buf.append(ch);
+        }
+        if (buf.length() > 0) {
+            runs.add(new LegacyStyleRun(buf.toString(), colorCode, obfuscated, bold,
+                    strikethrough, underlined, italic));
+        }
+        return runs;
+    }
+
+    static void appendLegacyStyledComponents(IChatComponent parent, String legacyText,
+                                             ClickEvent clickEvent, HoverEvent hoverEvent) {
+        if (parent == null || legacyText == null || legacyText.isEmpty()) {
+            return;
+        }
+        for (LegacyStyleRun run : parseLegacyStyleRuns(legacyText)) {
+            appendStyledRun(parent, run.text, legacyColorForCode(run.colorCode),
+                    run.obfuscated, run.bold, run.strikethrough, run.underlined, run.italic,
+                    clickEvent, hoverEvent);
+        }
+    }
+
+    private static boolean isLegacyColorCode(char code) {
+        return (code >= '0' && code <= '9') || (code >= 'a' && code <= 'f');
+    }
+
+    private static void appendStyledRun(IChatComponent parent, String text, EnumChatFormatting color,
+                                        boolean obfuscated, boolean bold, boolean strikethrough,
+                                        boolean underlined, boolean italic,
+                                        ClickEvent clickEvent, HoverEvent hoverEvent) {
+        ChatComponentText run = new ChatComponentText(text);
+        ChatStyle style = new ChatStyle();
+        if (color != null) {
+            style.setColor(color);
+        }
+        if (obfuscated) {
+            style.setObfuscated(Boolean.TRUE);
+        }
+        if (bold) {
+            style.setBold(Boolean.TRUE);
+        }
+        if (strikethrough) {
+            style.setStrikethrough(Boolean.TRUE);
+        }
+        if (underlined) {
+            style.setUnderlined(Boolean.TRUE);
+        }
+        if (italic) {
+            style.setItalic(Boolean.TRUE);
+        }
+        if (clickEvent != null) {
+            style.setChatClickEvent(clickEvent);
+        }
+        if (hoverEvent != null) {
+            style.setChatHoverEvent(hoverEvent);
+        }
+        run.setChatStyle(style);
+        parent.appendSibling(run);
+    }
+
+    private static EnumChatFormatting legacyColorForCode(char code) {
+        switch (code) {
+            case '0': return EnumChatFormatting.BLACK;
+            case '1': return EnumChatFormatting.DARK_BLUE;
+            case '2': return EnumChatFormatting.DARK_GREEN;
+            case '3': return EnumChatFormatting.DARK_AQUA;
+            case '4': return EnumChatFormatting.DARK_RED;
+            case '5': return EnumChatFormatting.DARK_PURPLE;
+            case '6': return EnumChatFormatting.GOLD;
+            case '7': return EnumChatFormatting.GRAY;
+            case '8': return EnumChatFormatting.DARK_GRAY;
+            case '9': return EnumChatFormatting.BLUE;
+            case 'a': return EnumChatFormatting.GREEN;
+            case 'b': return EnumChatFormatting.AQUA;
+            case 'c': return EnumChatFormatting.RED;
+            case 'd': return EnumChatFormatting.LIGHT_PURPLE;
+            case 'e': return EnumChatFormatting.YELLOW;
+            case 'f': return EnumChatFormatting.WHITE;
+            default: return null;
+        }
     }
 
     public static void lookupByEntryId(int id) {
@@ -1233,30 +1417,31 @@ public final class NickRenamedItemScanner {
 
         CachedLookup cached = getFreshCachedLookup(cacheKey);
         if (cached != null) {
-            sendSearchResultsChat(cached.response, nickContext);
+            sendSearchResultsChat(cached.response, nickContext, cached.verifications);
             return;
         }
 
         if (!IN_FLIGHT_QUERIES.add(cacheKey)) {
             Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY
-                    + "Already searching GoStats DB for \"" + displayLabel + "\u00a77\"...");
+                    + "Already searching for " + EnumChatFormatting.WHITE + "\""
+                    + displayLabel + "\u00a7r" + EnumChatFormatting.WHITE + "\"");
             return;
         }
 
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY
-                + "Searching GoStats DB for " + EnumChatFormatting.WHITE + "\"" + displayLabel
-                + EnumChatFormatting.WHITE + "\"" + EnumChatFormatting.GRAY
-                + (exactFormatOnly ? " (exact formatting)" : (exactOnly ? " (exact name)" : "")) + "...");
+                + "Searching for " + EnumChatFormatting.WHITE + "\""
+                + displayLabel + "\u00a7r" + EnumChatFormatting.WHITE + "\"");
 
         Thread worker = new Thread(() -> {
             try {
                 SearchResponse response = fetchRenamedItemMatches(
                         queryDisplay, rawForRequest, RESULT_LIMIT, exactOnly, exactFormatOnly);
-                putCachedLookup(cacheKey, response);
-                sendSearchResultsChat(response, nickContext);
+                Map<String, VerificationResult> verifications = verifyTopExactMatches(response);
+                putCachedLookup(cacheKey, response, verifications);
+                sendSearchResultsChat(response, nickContext, verifications);
             } catch (Exception e) {
                 Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
-                        + "Renamed-item DB lookup failed: " + e.getMessage());
+                        + "Renamed-item lookup failed: " + e.getMessage());
             } finally {
                 IN_FLIGHT_QUERIES.remove(cacheKey);
             }
@@ -1377,9 +1562,10 @@ public final class NickRenamedItemScanner {
                 formatExactTotal, exactTotal, substringTotal, total, scannedPlayers, matches);
     }
 
-    private static void sendSearchResultsChat(SearchResponse res, String nickContext) {
+    private static void sendSearchResultsChat(SearchResponse res, String nickContext,
+                                              Map<String, VerificationResult> verifications) {
         Minecraft mc = Minecraft.getMinecraft();
-        List<IChatComponent> lines = buildSearchResultLines(res, nickContext);
+        List<IChatComponent> lines = buildSearchResultLines(res, nickContext, verifications);
         if (mc == null) {
             return;
         }
@@ -1400,7 +1586,12 @@ public final class NickRenamedItemScanner {
     }
 
     static List<IChatComponent> buildSearchResultLines(SearchResponse res, String nickContext) {
-        List<ChatActionSpec> specs = buildSearchResultSpecs(res, nickContext);
+        return buildSearchResultLines(res, nickContext, Collections.<String, VerificationResult>emptyMap());
+    }
+
+    static List<IChatComponent> buildSearchResultLines(SearchResponse res, String nickContext,
+                                                       Map<String, VerificationResult> verifications) {
+        List<ChatActionSpec> specs = buildSearchResultSpecs(res, nickContext, verifications);
         List<IChatComponent> lines = new ArrayList<IChatComponent>(specs.size());
         for (ChatActionSpec spec : specs) {
             lines.add(toChatComponent(spec));
@@ -1409,18 +1600,22 @@ public final class NickRenamedItemScanner {
     }
 
     static List<ChatActionSpec> buildSearchResultSpecs(SearchResponse res, String nickContext) {
+        return buildSearchResultSpecs(res, nickContext, Collections.<String, VerificationResult>emptyMap());
+    }
+
+    static List<ChatActionSpec> buildSearchResultSpecs(SearchResponse res, String nickContext,
+                                                       Map<String, VerificationResult> verifications) {
         List<ChatActionSpec> specs = new ArrayList<ChatActionSpec>();
         NumberFormat nf = NumberFormat.getIntegerInstance(Locale.US);
         String ctx = (nickContext != null && !nickContext.isEmpty())
-                ? "\u00a77 [\u00a7f" + nickContext + "\u00a77]"
+                ? "\u00a77 [\u00a7c" + nickContext + "\u00a77]"
                 : "";
         String shownQuery = (res.rawQuery != null && !res.rawQuery.isEmpty()) ? res.rawQuery : res.query;
         if (res.matches.isEmpty()) {
             if (res.exactFormatOnly && res.exactTotal > res.formatExactTotal && res.query != null && !res.query.isEmpty()) {
-                String prefix = Main.CHAT_PREFIX + "\u00a7eNo exact-formatting DB owners matched \u00a7f\""
+                String prefix = Main.CHAT_PREFIX + "\u00a7eNo exact-formatting owners matched \u00a7f\""
                         + shownQuery + "\u00a7r\u00a7f\"" + ctx
-                        + "\u00a77 (" + nf.format(res.scannedPlayers) + " players; \u00a7f"
-                        + res.exactTotal + "\u00a77 same text, other style/color) ";
+                        + "\u00a77 (\u00a7f" + res.exactTotal + "\u00a77 same text, other style/color) ";
                 String hover = "\u00a7bClick to view players who named an item \"" + res.query
                         + "\" with different bold/italic/color codes";
                 specs.add(new ChatActionSpec(prefix, "\u00a7b[Show Same Name]",
@@ -1429,8 +1624,7 @@ public final class NickRenamedItemScanner {
                 specs.add(new ChatActionSpec(
                         Main.CHAT_PREFIX + "\u00a7eNo "
                                 + (res.exactFormatOnly ? "exact-formatting " : (res.exactOnly ? "exact " : ""))
-                                + "DB owners matched \u00a7f\"" + shownQuery + "\u00a7r\u00a7f\"" + ctx
-                                + "\u00a77 (" + nf.format(res.scannedPlayers) + " saved players).",
+                                + "owners matched \u00a7f\"" + shownQuery + "\u00a7r\u00a7f\"" + ctx + ".",
                         "", "", "", ""));
             }
             return specs;
@@ -1440,43 +1634,273 @@ public final class NickRenamedItemScanner {
                 ? "\u00a77 (exact: \u00a7f" + res.formatExactTotal
                         + (res.exactTotal > res.formatExactTotal
                         ? "\u00a77, other-style: \u00a7f" + (res.exactTotal - res.formatExactTotal) : "")
-                        + "\u00a77, players: \u00a7f" + nf.format(res.scannedPlayers) + "\u00a77):"
+                        + "\u00a77):"
                 : (res.exactOnly
-                ? "\u00a77 (exact name: \u00a7f" + res.exactTotal
-                        + "\u00a77, players: \u00a7f" + nf.format(res.scannedPlayers) + "\u00a77):"
+                ? "\u00a77 (exact name: \u00a7f" + res.exactTotal + "\u00a77):"
                 : "\u00a77 (exact: \u00a7f" + res.exactTotal
-                        + "\u00a77, partial: \u00a7f" + res.substringTotal
-                        + "\u00a77, players: \u00a7f" + nf.format(res.scannedPlayers) + "\u00a77):");
+                        + "\u00a77, partial: \u00a7f" + res.substringTotal + "\u00a77):");
         specs.add(new ChatActionSpec(
-                Main.CHAT_PREFIX + "\u00a7aRenamed item DB matches for \u00a7f\"" + shownQuery + "\u00a7r\u00a7f\""
+                Main.CHAT_PREFIX + "\u00a7aRenamed item matches for \u00a7f\"" + shownQuery + "\u00a7r\u00a7f\""
                         + ctx + summaryStats,
                 "", "", "", ""));
 
+        Map<String, VerificationResult> safeVerifications = verifications == null
+                ? Collections.<String, VerificationResult>emptyMap()
+                : verifications;
         for (MatchRecord match : res.matches) {
-            String badge = match.formatExact
-                    ? "\u00a7a[Exact] "
-                    : (match.exact ? (res.exactOnly ? "\u00a7a[Exact] " : "\u00a72[Name] ") : "\u00a7e[Part] ");
-            // Backward-compatible exact label when server omits format_exact on older responses.
-            if (match.exact && !res.exactFormatOnly && !hasFormattingCodes(shownQuery)) {
-                badge = "\u00a7a[Exact] ";
+            VerificationResult verification = safeVerifications.get(verificationKey(match));
+            String badge;
+            if (verification != null && verification.status == VerificationStatus.CHANGED) {
+                badge = "\u00a77[Outdated] ";
+            } else if (match.formatExact
+                    || (match.exact && res.exactOnly)
+                    || (match.exact && !res.exactFormatOnly && !hasFormattingCodes(shownQuery))) {
+                badge = "\u00a7a[Found] ";
+            } else if (match.exact) {
+                badge = "\u00a72[Name] ";
+            } else {
+                badge = "\u00a7e[Part] ";
             }
-            String rowPrefix = "  \u00a78\u2022 " + badge;
+
             String clickCmd = (match.username != null && !match.username.isEmpty() && !"Unknown".equals(match.username))
                     ? "/infop " + match.username
                     : "";
             String shownItemName = (match.rawDisplayName != null && !match.rawDisplayName.isEmpty())
                     ? match.rawDisplayName : match.displayName;
-            String hover = "\u00a7b" + match.username
-                    + "\n\u00a77Kit Item: \u00a7f" + match.itemLabel
-                    + "\n\u00a77Stored Name: \u00a7f" + shownItemName + "\u00a7r"
-                    + "\n\u00a77Kills: \u00a7f" + nf.format(match.kills)
-                    + "\u00a77 | Wins: \u00a7f" + nf.format(match.wins)
-                    + (clickCmd.isEmpty() ? "" : "\n\u00a7aClick to run " + clickCmd);
-            String suffix = "\u00a77 - \u00a7b" + match.itemLabel
-                    + "\u00a78 (\u00a7f" + shownItemName + "\u00a7r\u00a78)";
-            specs.add(new ChatActionSpec(rowPrefix, formatRankedPlayer(match), clickCmd, hover, suffix));
+            StringBuilder hover = new StringBuilder();
+            hover.append("\u00a7b").append(match.username)
+                    .append("\n\u00a77Kit Item: \u00a7f").append(match.itemLabel)
+                    .append("\n\u00a77Stored Name: \u00a7f").append(shownItemName).append("\u00a7r")
+                    .append("\n\u00a77Kills: \u00a7f").append(nf.format(match.kills))
+                    .append("\u00a77 | Wins: \u00a7f").append(nf.format(match.wins));
+            if (verification != null) {
+                if (verification.status == VerificationStatus.VERIFIED) {
+                    hover.append("\n\u00a7aAPI Verified: currently has this renamed item");
+                    if (!verification.detail.isEmpty()) {
+                        hover.append(" \u00a78(").append(verification.detail).append(")");
+                    }
+                } else if (verification.status == VerificationStatus.CHANGED) {
+                    hover.append("\n\u00a7cAPI Check: player no longer has this renamed item");
+                    if (!verification.currentItemName.isEmpty()) {
+                        hover.append("\n\u00a77Current name: \u00a7f").append(verification.currentItemName).append("\u00a7r");
+                    }
+                } else if (!verification.detail.isEmpty()) {
+                    hover.append("\n\u00a77API Check: skipped (").append(verification.detail).append(")");
+                }
+            }
+            if (!clickCmd.isEmpty()) {
+                hover.append("\n\u00a7aClick to run ").append(clickCmd);
+            }
+
+            StringBuilder suffix = new StringBuilder();
+            suffix.append("\u00a77 - \u00a7b").append(match.itemLabel)
+                    .append(" \u00a7f").append(shownItemName).append("\u00a7r");
+            if (verification != null) {
+                if (verification.status == VerificationStatus.VERIFIED) {
+                    suffix.append(" \u00a7a\u2714");
+                } else if (verification.status == VerificationStatus.CHANGED) {
+                    suffix.append(" \u00a78(renamed/removed)");
+                }
+            }
+            specs.add(new ChatActionSpec(badge, formatRankedPlayer(match), clickCmd, hover.toString(), suffix.toString()));
         }
         return specs;
+    }
+
+    static String verificationKey(MatchRecord match) {
+        if (match == null) {
+            return "";
+        }
+        String uuid = normalizeUuid(match.uuid);
+        String label = match.itemLabel == null ? "" : match.itemLabel.trim().toLowerCase(Locale.ROOT);
+        return uuid + "|" + label;
+    }
+
+    /**
+     * Checks up to {@link #MAX_LIVE_VERIFY_CANDIDATES} unique exact-match owners against
+     * {@link HypixelPlayerDataCache} and (when needed) Hypixel's {@code /v2/player} endpoint via
+     * {@link HypixelApiHelper#fetchBlitzJson(String, boolean, boolean)} so all mod caches,
+     * per-UUID cooldowns, and the 300/5m API-key quota gate are respected.
+     */
+    private static Map<String, VerificationResult> verifyTopExactMatches(SearchResponse res) {
+        if (res == null || res.matches == null || res.matches.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, JsonObject> fetchedProfilesByUuid = new HashMap<String, JsonObject>();
+        Map<String, String> fetchErrorsByUuid = new HashMap<String, String>();
+        Map<String, String> fetchDetailByUuid = new HashMap<String, String>();
+        List<String> candidateUuids = new ArrayList<String>();
+
+        for (MatchRecord match : res.matches) {
+            if (match == null || (!match.formatExact && !match.exact)) {
+                continue;
+            }
+            String uuid = normalizeUuid(match.uuid);
+            if (uuid.isEmpty() || fetchedProfilesByUuid.containsKey(uuid) || fetchErrorsByUuid.containsKey(uuid)) {
+                continue;
+            }
+            if (candidateUuids.size() >= MAX_LIVE_VERIFY_CANDIDATES) {
+                continue;
+            }
+            candidateUuids.add(uuid);
+
+            JsonObject cached = HypixelPlayerDataCache.getFreshByUuid(uuid);
+            if (cached != null) {
+                fetchedProfilesByUuid.put(uuid, cached);
+                fetchDetailByUuid.put(uuid, "local cache");
+                continue;
+            }
+
+            String apiKey = ApiKeyManager.getApiKey("hypixel");
+            String trimmedKey = apiKey == null ? "" : apiKey.trim();
+            if (trimmedKey.isEmpty() || GameModeStatusFetcher.shouldSkipKnownBadHypixelRequests(trimmedKey)) {
+                fetchErrorsByUuid.put(uuid, "no Hypixel API key");
+                continue;
+            }
+
+            if (HypixelPlayerRequests.cooldownRemainingMs(uuid) > 0L) {
+                JsonObject fallback = HypixelPlayerDataCache.getAnyByUuid(uuid);
+                if (fallback != null && HypixelPlayerRequests.ageMs(fallback) <= 5L * 60_000L) {
+                    fetchedProfilesByUuid.put(uuid, fallback);
+                    fetchDetailByUuid.put(uuid, "recent cache");
+                } else {
+                    fetchErrorsByUuid.put(uuid, "API cooldown");
+                }
+                continue;
+            }
+
+            try {
+                String url = "https://api.hypixel.net/v2/player?key="
+                        + URLEncoder.encode(trimmedKey, "UTF-8") + "&uuid=" + uuid;
+                JsonObject response = HypixelApiHelper.fetchBlitzJson(url, false, false);
+                GameModeStatusFetcher.noteHypixelApiSuccess(trimmedKey);
+                if (response != null && response.has("success") && response.get("success").getAsBoolean()
+                        && response.has("player") && response.get("player").isJsonObject()) {
+                    JsonObject player = response.getAsJsonObject("player");
+                    fetchedProfilesByUuid.put(uuid, player);
+                    String source = HypixelPlayerRequests.source(player);
+                    fetchDetailByUuid.put(uuid, source == null || source.isEmpty() ? "Hypixel API" : source);
+                } else {
+                    fetchErrorsByUuid.put(uuid, "profile unavailable");
+                }
+            } catch (Exception err) {
+                GameModeStatusFetcher.handleHypixelInvalidKeyFailure(trimmedKey, err.getMessage(), true);
+                fetchErrorsByUuid.put(uuid, "API error");
+            }
+        }
+
+        if (candidateUuids.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, VerificationResult> results = new HashMap<String, VerificationResult>();
+        for (MatchRecord match : res.matches) {
+            if (match == null || (!match.formatExact && !match.exact)) {
+                continue;
+            }
+            String uuid = normalizeUuid(match.uuid);
+            if (uuid.isEmpty()) {
+                continue;
+            }
+            String key = verificationKey(match);
+            if (fetchedProfilesByUuid.containsKey(uuid)) {
+                VerificationResult verified = verifyMatchAgainstPlayerData(
+                        res, match, fetchedProfilesByUuid.get(uuid));
+                String detail = verified.detail.isEmpty()
+                        ? fetchDetailByUuid.getOrDefault(uuid, "")
+                        : verified.detail;
+                results.put(key, new VerificationResult(verified.status, verified.currentItemName, detail));
+            } else if (fetchErrorsByUuid.containsKey(uuid)) {
+                results.put(key, new VerificationResult(
+                        VerificationStatus.UNVERIFIED, "", fetchErrorsByUuid.get(uuid)));
+            }
+        }
+        return results;
+    }
+
+    static VerificationResult verifyMatchAgainstPlayerData(SearchResponse res, MatchRecord match,
+                                                            JsonObject playerData) {
+        if (playerData == null) {
+            return new VerificationResult(VerificationStatus.UNVERIFIED, "", "profile unavailable");
+        }
+        if (!playerData.has("stats") || !playerData.get("stats").isJsonObject()) {
+            return new VerificationResult(VerificationStatus.UNVERIFIED, "", "no Blitz stats");
+        }
+        JsonObject stats = playerData.getAsJsonObject("stats");
+        if (!stats.has("HungerGames") || !stats.get("HungerGames").isJsonObject()) {
+            return new VerificationResult(VerificationStatus.UNVERIFIED, "", "no Blitz stats");
+        }
+        JsonObject hg = stats.getAsJsonObject("HungerGames");
+
+        String rawTarget = (res.rawQuery != null && !res.rawQuery.isEmpty()) ? res.rawQuery : res.query;
+        String targetCanonical = canonicalizeFormattingExact(rawTarget);
+        String targetNorm = (res.normalizedQuery != null && !res.normalizedQuery.isEmpty())
+                ? res.normalizedQuery
+                : normalizeSearchQuery(res.query);
+        String expectedLabelNorm = normalizeRenameItemLabel(match == null ? "" : match.itemLabel);
+        String currentForSameItem = "";
+
+        for (Map.Entry<String, JsonElement> entry : hg.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || !key.startsWith("kit_item_rename_")
+                    || entry.getValue() == null || !entry.getValue().isJsonPrimitive()) {
+                continue;
+            }
+            String val;
+            try {
+                val = entry.getValue().getAsString();
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (val == null || val.trim().isEmpty()) {
+                continue;
+            }
+
+            boolean matched;
+            if (res.exactFormatOnly) {
+                matched = !targetCanonical.isEmpty() && canonicalizeFormattingExact(val).equals(targetCanonical);
+            } else if (res.exactOnly) {
+                matched = !targetNorm.isEmpty() && normalizeSearchQuery(val).equals(targetNorm);
+            } else {
+                matched = !targetNorm.isEmpty() && normalizeSearchQuery(val).contains(targetNorm);
+            }
+            if (matched) {
+                String source = HypixelPlayerRequests.source(playerData);
+                return new VerificationResult(VerificationStatus.VERIFIED, val, source);
+            }
+
+            if (currentForSameItem.isEmpty() && !expectedLabelNorm.isEmpty()) {
+                String keyLabel = key.substring("kit_item_rename_".length());
+                if (labelsMatch(expectedLabelNorm, normalizeRenameItemLabel(keyLabel))) {
+                    currentForSameItem = val;
+                }
+            }
+        }
+
+        return new VerificationResult(VerificationStatus.CHANGED, currentForSameItem, "not present in live Blitz stats");
+    }
+
+    private static String normalizeRenameItemLabel(String label) {
+        if (label == null) {
+            return "";
+        }
+        return WHITESPACE_RE.matcher(label.replace('_', ' ')).replaceAll(" ").trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean labelsMatch(String expectedNorm, String keyNorm) {
+        if (expectedNorm.equals(keyNorm)) {
+            return true;
+        }
+        String expectedCompact = expectedNorm.replace("golden ", "gold ").replace(" ", "");
+        String keyCompact = keyNorm.replace("golden ", "gold ").replace(" ", "");
+        return !expectedCompact.isEmpty() && expectedCompact.equals(keyCompact);
+    }
+
+    private static String normalizeUuid(String uuid) {
+        if (uuid == null) {
+            return "";
+        }
+        String clean = uuid.replace("-", "").trim().toLowerCase(Locale.ROOT);
+        return clean.matches("[a-f0-9]{32}") ? clean : "";
     }
 
     private static String formatRankedPlayer(MatchRecord match) {
@@ -1508,9 +1932,10 @@ public final class NickRenamedItemScanner {
         }
     }
 
-    private static void putCachedLookup(String normalizedQuery, SearchResponse response) {
+    private static void putCachedLookup(String normalizedQuery, SearchResponse response,
+                                        Map<String, VerificationResult> verifications) {
         synchronized (QUERY_CACHE) {
-            QUERY_CACHE.put(normalizedQuery, new CachedLookup(System.currentTimeMillis(), response));
+            QUERY_CACHE.put(normalizedQuery, new CachedLookup(System.currentTimeMillis(), response, verifications));
         }
     }
 

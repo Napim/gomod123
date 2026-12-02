@@ -14,32 +14,39 @@ public final class HypixelPlayerDataCache {
     private static final int MAX_KEYS = 256;
     private static final Map<String, Entry> BY_NAME = new LinkedHashMap<String, Entry>(64, 0.75f, true) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, HypixelPlayerDataCache.Entry> eldest) {
             return size() > MAX_KEYS;
         }
     };
     private static final Map<String, Entry> BY_UUID = new LinkedHashMap<String, Entry>(64, .75f, true) {
-        protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) { return size() > MAX_KEYS; }
+        protected boolean removeEldestEntry(Map.Entry<String, HypixelPlayerDataCache.Entry> eldest) { return size() > MAX_KEYS; }
     };
 
     private HypixelPlayerDataCache() {
     }
 
-    public static synchronized void ingest(String playerName, JsonObject playerData) {
+    public static void ingest(String playerName, JsonObject playerData) {
         if (playerName == null || playerName.trim().isEmpty() || playerData == null) {
             return;
         }
-        String key = playerName.trim().toLowerCase(Locale.ROOT);
         if (HypixelPlayerRequests.blitzOnly(playerData)) return;
-        JsonObject saved = copy(playerData);
-        long observedAt = HypixelPlayerRequests.observedAt(saved);
-        if (observedAt <= 0L) observedAt = System.currentTimeMillis();
-        if (!saved.has(HypixelPlayerRequests.META))
-            HypixelPlayerRequests.tag(saved, false, "Hypixel", observedAt, false);
-        Entry entry = new Entry(saved, observedAt);
-        BY_NAME.put(key, entry);
-        if (saved.has("uuid") && !saved.get("uuid").isJsonNull())
-            BY_UUID.put(saved.get("uuid").getAsString().replace("-", "").toLowerCase(Locale.ROOT), entry);
+        JsonObject saved;
+        synchronized (HypixelPlayerDataCache.class) {
+            String key = playerName.trim().toLowerCase(Locale.ROOT);
+            saved = copy(playerData);
+            long observedAt = HypixelPlayerRequests.observedAt(saved);
+            if (observedAt <= 0L) observedAt = System.currentTimeMillis();
+            if (!saved.has(HypixelPlayerRequests.META))
+                HypixelPlayerRequests.tag(saved, false, "Hypixel", observedAt, false);
+            Entry entry = new Entry(saved, observedAt);
+            BY_NAME.put(key, entry);
+            if (saved.has("uuid") && !saved.get("uuid").isJsonNull())
+                BY_UUID.put(saved.get("uuid").getAsString().replace("-", "").toLowerCase(Locale.ROOT), entry);
+        }
+        try {
+            TeamSpamManager.syncFromHypixelPlayer(saved);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static synchronized JsonObject getFresh(String playerName) {

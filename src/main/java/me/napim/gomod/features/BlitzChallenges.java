@@ -1,33 +1,38 @@
 package me.napim.gomod.features;
 
+import me.napim.gomod.GomodInternalFeatures;
 import me.napim.gomod.Main;
-import me.napim.gomod.gui.HudModuleTextDraw;
 import me.napim.gomod.gui.HudEditorBackgroundMask;
+import me.napim.gomod.gui.HudModuleTextDraw;
 import me.napim.gomod.util.GameContext;
+import me.napim.gomod.util.MinecraftFormatting;
+import me.napim.gomod.util.SidebarSnapshot;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.init.Items;
 import net.minecraft.item.ItemStack;
+import net.minecraft.network.play.server.S02PacketChat;
+import net.minecraft.scoreboard.ScoreObjective;
+import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.util.EnumChatFormatting;
 import net.weavemc.loader.api.event.PacketEvent;
 import net.weavemc.loader.api.event.SubscribeEvent;
-import net.minecraft.network.play.server.S02PacketChat;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Opt-in Blitz SG self-challenges with tiered goals, dodge detection, and HUD progress.
+ * Opt-in Blitz SG self-challenges with tiered goals, dodge detection, and sidebar HUD progress.
  */
 public final class BlitzChallenges {
 
@@ -197,12 +202,34 @@ public final class BlitzChallenges {
         }
     }
 
-    private static final Pattern LOCAL_KIT_RECEIVE_PATTERN = Pattern.compile(
-            "^You will receive your\\s+(.+?)\\s+kit in\\s+\\d+\\s+second(?:s)?!$",
-            Pattern.CASE_INSENSITIVE);
+    /** One key/value row inside the Blitz Challenges sidebar HUD. */
+    public static final class SidebarRow {
+        public final String label;
+        public final String value;
+        public final int valueColor;
+
+        public SidebarRow(String label, String value, int valueColor) {
+            this.label = label == null ? "" : label;
+            this.value = value == null ? "" : value;
+            this.valueColor = valueColor;
+        }
+    }
+
     private static final Pattern LOCAL_KIT_GRANTED_PATTERN = Pattern.compile(
-            "^You(?:\\s+have)?\\s+received your\\s+(.+?)\\s+kit!?$",
+            "^You(?:\\s+have)?\\s+(?:received|got)\\s+your\\s+(.+?)\\s+kit!?$",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern WINNER_LINE = Pattern.compile(
+            "^(?:the\\s+)?winner\\s*(?:is\\s*|was\\s*|[-:\\u2013\\u2014]\\s*)?(.+?)\\s*[.!]?$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern WINNING_TEAM_LINE = Pattern.compile(
+            "^winning team\\s*[-:\\u2013\\u2014]\\s*(.+?)\\s*$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern EXPLICIT_WIN_LINE = Pattern.compile(
+            "^(?:victory!?|you win!?|you won(?: the game)?!?|you are the winner!?|"
+                    + "you came in (?:first|1st) place!?|you won!?\\s+want to play again\\b.*)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern SIDEBAR_GAME_ID_PATTERN = Pattern.compile("\\bm\\d+[A-Za-z0-9]{1,6}\\b");
+    private static final long RESULT_WIN_CONTEXT_GRACE_MS = 30_000L;
 
     private static boolean hudEnabled = true;
     private static int hudPosX = 4;
@@ -212,6 +239,7 @@ public final class BlitzChallenges {
     private static int hudBackgroundOpacity = 144;
     private static int hudBackgroundColor = 0;
     private static final Set<String> completedTierKeys = new HashSet<>();
+    private static boolean persistConfigEnabled = true;
 
     private static ChallengeId activeChallenge;
     private static int activeTierIndex = -1;
@@ -228,6 +256,7 @@ public final class BlitzChallenges {
     private static int gamesCompletedThisSession;
     private static int winStreak;
     private static boolean winBonusThisGame;
+    private static boolean winCreditedThisGame;
     private static int crossGameKillStreak;
 
     private static boolean lastOnHypixel;
@@ -235,6 +264,10 @@ public final class BlitzChallenges {
     private static boolean lastGameActive;
     private static boolean lastGameOver;
     private static boolean lastMatchPregame;
+    private static boolean lastWaitingForKits;
+    private static boolean inLiveBlitzMatch;
+    private static WeakReference<Object> trackedMatchWorld = new WeakReference<>(null);
+    private static long lastBlitzContextMs;
     private static String lockedPregameGameId;
     private static boolean inMatchPregame;
     private static long pendingHotStreakCheckMs;
@@ -263,7 +296,9 @@ public final class BlitzChallenges {
 
     public static void setHudEnabled(boolean enabled) {
         hudEnabled = enabled;
-        ConfigManager.setBlitzChallengesHudEnabled(enabled);
+        if (persistConfigEnabled) {
+            ConfigManager.setBlitzChallengesHudEnabled(enabled);
+        }
     }
 
     public static int getHudPosX() {
@@ -280,18 +315,24 @@ public final class BlitzChallenges {
 
     public static void setHudScale(float scale) {
         hudScale = Math.max(0.5f, Math.min(4.0f, scale));
-        ConfigManager.setBlitzChallengesHudScale(hudScale);
+        if (persistConfigEnabled) {
+            ConfigManager.setBlitzChallengesHudScale(hudScale);
+        }
     }
 
     public static void setCustomPosition(int x, int y) {
         hudPosX = x;
         hudPosY = y;
-        ConfigManager.setBlitzChallengesHudPosX(x);
-        ConfigManager.setBlitzChallengesHudPosY(y);
+        if (persistConfigEnabled) {
+            ConfigManager.setBlitzChallengesHudPosX(x);
+            ConfigManager.setBlitzChallengesHudPosY(y);
+        }
     }
 
     public static void resetHudLayout() {
-        ConfigManager.resetBlitzChallengesHudLayout();
+        if (persistConfigEnabled) {
+            ConfigManager.resetBlitzChallengesHudLayout();
+        }
         hudPosX = ConfigManager.getBlitzChallengesHudPosX();
         hudPosY = ConfigManager.getBlitzChallengesHudPosY();
         hudScale = ConfigManager.getBlitzChallengesHudScale();
@@ -306,7 +347,9 @@ public final class BlitzChallenges {
 
     public static void setHudTextShadow(boolean value) {
         hudTextShadow = value;
-        ConfigManager.setBlitzChallengesHudTextShadow(value);
+        if (persistConfigEnabled) {
+            ConfigManager.setBlitzChallengesHudTextShadow(value);
+        }
     }
 
     public static void toggleHudTextShadow() {
@@ -319,7 +362,9 @@ public final class BlitzChallenges {
 
     public static void setBackgroundOpacity(int value) {
         hudBackgroundOpacity = Math.max(0, Math.min(255, value));
-        ConfigManager.setBlitzChallengesHudBg(hudBackgroundOpacity);
+        if (persistConfigEnabled) {
+            ConfigManager.setBlitzChallengesHudBg(hudBackgroundOpacity);
+        }
     }
 
     public static int getBackgroundColor() {
@@ -328,7 +373,9 @@ public final class BlitzChallenges {
 
     public static void setBackgroundColor(int rgb) {
         hudBackgroundColor = rgb & 0xFFFFFF;
-        ConfigManager.setBlitzChallengesHudBgColor(hudBackgroundColor);
+        if (persistConfigEnabled) {
+            ConfigManager.setBlitzChallengesHudBgColor(hudBackgroundColor);
+        }
     }
 
     public static boolean hasActiveChallenge() {
@@ -392,6 +439,13 @@ public final class BlitzChallenges {
     }
 
     public static boolean startChallenge(ChallengeId id, int tierIndex) {
+        if (!GomodInternalFeatures.isBlitzChallengesEnabled()) {
+            return false;
+        }
+        return startChallengeInternal(id, tierIndex);
+    }
+
+    static boolean startChallengeInternal(ChallengeId id, int tierIndex) {
         if (id == null) {
             return false;
         }
@@ -399,18 +453,18 @@ public final class BlitzChallenges {
             return false;
         }
         if (activeChallenge != null) {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.RED
                     + "You already have an active challenge! Use /blitzchallenges stop first.");
             return false;
         }
         if (isTierCompleted(id, tierIndex)) {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.RED
                     + "You already completed that tier.");
             return false;
         }
         int expected = getNextAvailableTierIndex(id);
         if (tierIndex != expected) {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW
                     + "Complete " + formatTierRoman(expected) + " first.");
             return false;
         }
@@ -418,19 +472,18 @@ public final class BlitzChallenges {
         activeChallenge = id;
         activeTierIndex = tierIndex;
         resetSessionCounters();
+        resetEdgeState();
         waitingForFirstCageOpen = true;
         timerStartMs = 0L;
-        timerDeadlineMs = id.getTimeLimitMs() > 0L ? 0L : 0L;
-        lockedPregameGameId = null;
-        inMatchPregame = false;
+        timerDeadlineMs = 0L;
 
-        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Started "
+        sendChat(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Started "
                 + EnumChatFormatting.GOLD + id.getDisplayName()
                 + EnumChatFormatting.GREEN + " — " + formatTierRoman(tierIndex)
                 + EnumChatFormatting.GRAY + " (" + id.formatTierTargetLabel(tierIndex) + ")");
-        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW + id.formatDescription(tierIndex));
+        sendChat(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW + id.formatDescription(tierIndex));
         if (id.isDodgeSensitive()) {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.RED
                     + "[!] Dodging a queue (requeuing another pregame lobby before the game starts) fails this challenge.");
         }
         return true;
@@ -438,10 +491,10 @@ public final class BlitzChallenges {
 
     public static void stopChallenge() {
         if (activeChallenge == null) {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW + "No active challenge.");
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW + "No active challenge.");
             return;
         }
-        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW + "Cancelled "
+        sendChat(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW + "Cancelled "
                 + activeChallenge.getDisplayName() + " " + formatTierRoman(activeTierIndex) + ".");
         clearActiveChallenge();
     }
@@ -461,6 +514,23 @@ public final class BlitzChallenges {
         firstBloodKillsThisGame = 0;
         firstBloodWindowOpen = false;
         winBonusThisGame = false;
+        winCreditedThisGame = false;
+    }
+
+    private static void resetEdgeState() {
+        lastOnHypixel = false;
+        lastCagePhase = false;
+        lastGameActive = false;
+        lastGameOver = false;
+        lastMatchPregame = false;
+        lastWaitingForKits = false;
+        inLiveBlitzMatch = false;
+        trackedMatchWorld = new WeakReference<>(null);
+        lastBlitzContextMs = 0L;
+        lockedPregameGameId = null;
+        inMatchPregame = false;
+        pendingHotStreakCheckMs = 0L;
+        trackedBlitzGameId = null;
     }
 
     private static void clearActiveChallenge() {
@@ -469,10 +539,7 @@ public final class BlitzChallenges {
         waitingForFirstCageOpen = false;
         timerStartMs = 0L;
         timerDeadlineMs = 0L;
-        lockedPregameGameId = null;
-        inMatchPregame = false;
-        pendingHotStreakCheckMs = 0L;
-        trackedBlitzGameId = null;
+        resetEdgeState();
         resetSessionCounters();
     }
 
@@ -483,42 +550,120 @@ public final class BlitzChallenges {
                 return;
             }
             Minecraft mc = Minecraft.getMinecraft();
-            if (mc == null || !GameContext.isOnHypixel(mc)) {
+            if (mc == null) {
                 return;
             }
             S02PacketChat packet = (S02PacketChat) event.getPacket();
-            String unformatted = packet.getChatComponent().getUnformattedText();
-            if (unformatted == null) {
+            String unformatted = packet.getChatComponent() == null
+                    ? null : packet.getChatComponent().getUnformattedText();
+            if (unformatted == null || unformatted.isEmpty()) {
                 return;
             }
-            String message = unformatted.replaceAll("\\s+", " ").trim();
-
-            boolean winBonus = message.contains("(Win Bonus)") && message.startsWith("+");
-            if (winBonus) {
-                GoparkyBlitzReactions.onLocalWin(mc);
-                if (activeChallenge != null) {
-                    onWinBonus();
-                }
-            }
-
-            if (activeChallenge == null) {
+            final String clean = MinecraftFormatting.stripSectionCodes(unformatted).replaceAll("\\s+", " ").trim();
+            if (clean.isEmpty()) {
                 return;
             }
-
-            if (isLocalKitReceiveMessage(message)) {
-                onLocalKitReceived();
+            if (mc.isCallingFromMinecraftThread()) {
+                processChatOnClientThread(mc, clean);
+            } else {
+                mc.addScheduledTask(() -> processChatOnClientThread(mc, clean));
             }
         } catch (Throwable ignored) {
         }
     }
 
-    private static boolean isLocalKitReceiveMessage(String message) {
-        return LOCAL_KIT_RECEIVE_PATTERN.matcher(message).matches()
-                || LOCAL_KIT_GRANTED_PATTERN.matcher(message).matches();
+    private static void processChatOnClientThread(Minecraft mc, String message) {
+        try {
+            if (mc == null || !GameContext.isOnHypixel(mc)) {
+                return;
+            }
+            if (GameContext.isHypixelReplayWatching(mc)) {
+                return;
+            }
+            if (isWinBonusChatMessage(message)) {
+                GoparkyBlitzReactions.onLocalWin(mc);
+            }
+            if (!GomodInternalFeatures.isBlitzChallengesEnabled() || activeChallenge == null) {
+                return;
+            }
+            String localIgn = mc.thePlayer != null ? mc.thePlayer.getName() : null;
+            boolean blitzContext = inLiveBlitzMatch
+                    || GameContext.isStrictBlitzMatchContext(mc)
+                    || GameContext.isBlitzGameOverSidebar(mc)
+                    || (lastBlitzContextMs > 0L
+                    && System.currentTimeMillis() - lastBlitzContextMs <= RESULT_WIN_CONTEXT_GRACE_MS);
+            handleChatMessage(message, localIgn, blitzContext, true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void handleChatMessage(String message, String localIgn, boolean blitzResultContext, boolean checkKnownIgns) {
+        if (activeChallenge == null || message == null || message.isEmpty()) {
+            return;
+        }
+        if (isWinBonusChatMessage(message)
+                || (blitzResultContext && isLocalWinChatMessage(message, localIgn, checkKnownIgns))) {
+            onLocalWinDetected();
+        }
+        if (activeChallenge == null) {
+            return;
+        }
+        if (isKitGrantedChatMessage(message)) {
+            onLocalKitReceived();
+        }
+    }
+
+    static boolean isWinBonusChatMessage(String message) {
+        return message != null && message.contains("(Win Bonus)") && message.startsWith("+");
+    }
+
+    static boolean isLocalWinChatMessage(String message, String localIgn, boolean checkKnownIgns) {
+        if (message == null || message.isEmpty()) {
+            return false;
+        }
+        if (EXPLICIT_WIN_LINE.matcher(message).matches()) {
+            return true;
+        }
+        Matcher winner = WINNER_LINE.matcher(message);
+        if (winner.matches()) {
+            String raw = winner.group(1).trim();
+            if ("draw".equalsIgnoreCase(raw)) {
+                return false;
+            }
+            return containsPlayerIgnToken(raw, localIgn, checkKnownIgns);
+        }
+        Matcher team = WINNING_TEAM_LINE.matcher(message);
+        if (team.matches()) {
+            return containsPlayerIgnToken(team.group(1), localIgn, checkKnownIgns);
+        }
+        return false;
+    }
+
+    private static boolean containsPlayerIgnToken(String text, String localIgn, boolean checkKnownIgns) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        String[] tokens = text.split("[^A-Za-z0-9_]+");
+        for (String token : tokens) {
+            if (token.isEmpty()) {
+                continue;
+            }
+            if (localIgn != null && !localIgn.isEmpty() && token.equalsIgnoreCase(localIgn)) {
+                return true;
+            }
+            if (checkKnownIgns && KillCounter.isLocalClientAnyKnownIgn(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isKitGrantedChatMessage(String message) {
+        return message != null && LOCAL_KIT_GRANTED_PATTERN.matcher(message).matches();
     }
 
     public static void clientTick() {
-        if (activeChallenge == null) {
+        if (!GomodInternalFeatures.isBlitzChallengesEnabled() || activeChallenge == null) {
             lastOnHypixel = false;
             return;
         }
@@ -527,8 +672,33 @@ public final class BlitzChallenges {
         if (mc == null || mc.thePlayer == null || mc.theWorld == null) {
             return;
         }
+        if (GameContext.isHypixelReplayWatching(mc)) {
+            return;
+        }
 
         boolean onHypixel = GameContext.isOnHypixel(mc);
+        boolean strictMatch = onHypixel && GameContext.isStrictBlitzMatchContext(mc);
+        boolean gameOver = onHypixel && GameContext.isBlitzGameOverSidebar(mc);
+        boolean cage = onHypixel && GameContext.isBlitzCagePhaseSidebar(mc);
+        boolean active = strictMatch && !gameOver;
+        boolean matchPregame = onHypixel && GameContext.isBlitzMatchMapPregameSidebar(mc);
+        boolean hypixelLobby = onHypixel && GameContext.isHypixelLobby(mc);
+        boolean waitingForKits = active && GameContext.isBlitzSidebarWaitingForKitsDelivery(mc);
+        boolean modeAllowed = isModeAllowed(mc);
+        String gameId = onHypixel ? readSidebarGameId(mc) : null;
+
+        handleTickState(System.currentTimeMillis(), onHypixel, cage, active, gameOver,
+                matchPregame, hypixelLobby, waitingForKits, modeAllowed, gameId, mc.theWorld);
+    }
+
+    static void handleTickState(long nowMs, boolean onHypixel, boolean cage, boolean active, boolean gameOver,
+                                boolean matchPregame, boolean hypixelLobby, boolean waitingForKits,
+                                boolean modeAllowed, String gameId, Object world) {
+        if (activeChallenge == null) {
+            lastOnHypixel = false;
+            return;
+        }
+
         if (lastOnHypixel && !onHypixel) {
             failChallenge("You left Hypixel.");
             return;
@@ -539,53 +709,117 @@ public final class BlitzChallenges {
         }
 
         if (activeChallenge.getTimeLimitMs() > 0L && timerStartMs > 0L && timerDeadlineMs > 0L) {
-            if (System.currentTimeMillis() >= timerDeadlineMs) {
+            if (nowMs >= timerDeadlineMs) {
                 failChallenge("Time expired.");
                 return;
             }
         }
 
-        if (pendingHotStreakCheckMs > 0L && System.currentTimeMillis() >= pendingHotStreakCheckMs) {
+        if (pendingHotStreakCheckMs > 0L && nowMs >= pendingHotStreakCheckMs) {
             pendingHotStreakCheckMs = 0L;
-            if (activeChallenge == ChallengeId.HOT_STREAK && !winBonusThisGame) {
+            if (activeChallenge == ChallengeId.HOT_STREAK && !winBonusThisGame && !winCreditedThisGame) {
                 failChallenge("You did not win that game.");
                 return;
             }
         }
 
-        boolean cage = GameContext.isBlitzCagePhaseSidebar(mc);
-        boolean active = GameContext.isBlitzGameActive(mc);
-        boolean gameOver = GameContext.isBlitzGameOverSidebar(mc);
-        boolean matchPregame = GameContext.isBlitzMatchMapPregameSidebar(mc);
-
-        if (lastCagePhase && !cage && (active || !matchPregame)) {
-            onCagesOpened(mc);
+        if (active) {
+            lastBlitzContextMs = nowMs;
         }
 
-        if (lastGameActive && !active && !cage && (gameOver || matchPregame)) {
-            onGameEnded(mc);
+        if (inLiveBlitzMatch) {
+            Object trackedWorld = trackedMatchWorld.get();
+            boolean worldChanged = trackedWorld != null && world != trackedWorld;
+            if (gameOver || matchPregame || hypixelLobby || worldChanged) {
+                onGameEnded(nowMs);
+                if (activeChallenge == null) {
+                    return;
+                }
+            }
+        }
+
+        if ((lastCagePhase && !cage && active) || (active && !inLiveBlitzMatch)) {
+            if (pendingHotStreakCheckMs > 0L && activeChallenge == ChallengeId.HOT_STREAK
+                    && !winBonusThisGame && !winCreditedThisGame) {
+                pendingHotStreakCheckMs = 0L;
+                failChallenge("You did not win that game.");
+                return;
+            }
+            onCagesOpened(nowMs, modeAllowed, world);
+            if (activeChallenge == null) {
+                return;
+            }
+        }
+
+        if (activeChallenge == ChallengeId.FIRST_BLOOD
+                && firstBloodWindowOpen
+                && lastWaitingForKits
+                && !waitingForKits
+                && active) {
+            onLocalKitReceived();
+            if (activeChallenge == null) {
+                return;
+            }
         }
 
         if (activeChallenge.isDodgeSensitive()) {
-            handleDodgeDetection(mc, matchPregame, cage, active);
+            handleDodgeDetection(matchPregame, cage, active, gameOver, gameId);
+            if (activeChallenge == null) {
+                return;
+            }
         }
 
-        handleBlitzGameIdTracking(mc, matchPregame, cage, active);
+        handleBlitzGameIdTracking(hypixelLobby, gameId);
+        if (activeChallenge == null) {
+            return;
+        }
 
         lastCagePhase = cage;
         lastGameActive = active;
         lastGameOver = gameOver;
         lastMatchPregame = matchPregame;
+        lastWaitingForKits = waitingForKits;
     }
 
-    private static void handleBlitzGameIdTracking(Minecraft mc, boolean matchPregame, boolean cage, boolean active) {
-        String gameId = MapQueuer.getCurrentGameId();
+    private static String readSidebarGameId(Minecraft mc) {
+        try {
+            if (mc == null || mc.theWorld == null) {
+                return null;
+            }
+            Scoreboard scoreboard = mc.theWorld.getScoreboard();
+            ScoreObjective objective = scoreboard == null ? null : scoreboard.getObjectiveInDisplaySlot(1);
+            if (objective == null) {
+                return null;
+            }
+            return extractGameIdFromLines(SidebarSnapshot.get(scoreboard, objective).plain());
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static String extractGameIdFromLines(List<String> plainLines) {
+        if (plainLines == null || plainLines.isEmpty()) {
+            return null;
+        }
+        for (String line : plainLines) {
+            if (line == null || line.isEmpty()) {
+                continue;
+            }
+            Matcher matcher = SIDEBAR_GAME_ID_PATTERN.matcher(line);
+            if (matcher.find()) {
+                return matcher.group();
+            }
+        }
+        return null;
+    }
+
+    private static void handleBlitzGameIdTracking(boolean hypixelLobby, String gameId) {
         if (gameId != null) {
             if (trackedBlitzGameId != null && !trackedBlitzGameId.equals(gameId)) {
                 onBlitzGameIdChanged(trackedBlitzGameId, gameId);
             }
             trackedBlitzGameId = gameId;
-        } else if (!matchPregame && !cage && !active) {
+        } else if (!inLiveBlitzMatch && hypixelLobby) {
             trackedBlitzGameId = null;
         }
     }
@@ -618,52 +852,53 @@ public final class BlitzChallenges {
         }
     }
 
-    private static void handleDodgeDetection(Minecraft mc, boolean matchPregame, boolean cage, boolean active) {
-        if (matchPregame && !cage && !active && !GameContext.isBlitzGameOverSidebar(mc)) {
-            String gameId = MapQueuer.getCurrentGameId();
-            if (!inMatchPregame) {
-                inMatchPregame = true;
-                lockedPregameGameId = gameId;
-            } else if (lockedPregameGameId != null && gameId != null
-                    && !lockedPregameGameId.equals(gameId)) {
+    private static void handleDodgeDetection(boolean matchPregame, boolean cage, boolean active,
+                                             boolean gameOver, String gameId) {
+        if (matchPregame && !cage && !active && !gameOver) {
+            if (lockedPregameGameId != null && gameId != null && !lockedPregameGameId.equals(gameId)) {
                 failChallenge("You dodged a queue.");
+                return;
+            }
+            inMatchPregame = true;
+            if (lockedPregameGameId == null && gameId != null) {
+                lockedPregameGameId = gameId;
             }
         } else if (active || cage) {
             inMatchPregame = false;
             lockedPregameGameId = null;
+        } else {
+            inMatchPregame = false;
         }
     }
 
-    private static void onCagesOpened(Minecraft mc) {
-        if (activeChallenge == null) {
-            return;
-        }
-        if (!isModeAllowed(mc)) {
+    private static void onCagesOpened(long nowMs, boolean modeAllowed, Object world) {
+        if (activeChallenge == null || !modeAllowed) {
             return;
         }
 
         resetPerGameCounters();
+        inLiveBlitzMatch = true;
+        trackedMatchWorld = new WeakReference<>(world);
 
         if (activeChallenge == ChallengeId.FIRST_BLOOD) {
             firstBloodWindowOpen = true;
         }
 
         if (waitingForFirstCageOpen || timerStartMs == 0L) {
+            timerStartMs = nowMs;
             if (activeChallenge.getTimeLimitMs() > 0L) {
-                timerStartMs = System.currentTimeMillis();
                 timerDeadlineMs = timerStartMs + activeChallenge.getTimeLimitMs();
-            } else {
-                timerStartMs = System.currentTimeMillis();
             }
             waitingForFirstCageOpen = false;
         }
     }
 
-    private static void onGameEnded(Minecraft mc) {
+    private static void onGameEnded(long nowMs) {
         if (activeChallenge == null) {
             return;
         }
-
+        inLiveBlitzMatch = false;
+        trackedMatchWorld = new WeakReference<>(null);
         gamesCompletedThisSession++;
 
         switch (activeChallenge) {
@@ -691,10 +926,14 @@ public final class BlitzChallenges {
                     resetPerGameCounters();
                 }
                 break;
-            case HOT_STREAK:
-                pendingHotStreakCheckMs = System.currentTimeMillis() + 5000L;
+            case HOT_STREAK: {
+                boolean won = winBonusThisGame || winCreditedThisGame;
                 resetPerGameCounters();
+                if (!won) {
+                    pendingHotStreakCheckMs = nowMs + 5000L;
+                }
                 break;
+            }
             default:
                 resetPerGameCounters();
                 break;
@@ -711,8 +950,12 @@ public final class BlitzChallenges {
         }
     }
 
-    private static void onWinBonus() {
+    private static void onLocalWinDetected() {
+        if (winBonusThisGame || winCreditedThisGame) {
+            return;
+        }
         winBonusThisGame = true;
+        winCreditedThisGame = true;
         pendingHotStreakCheckMs = 0L;
         if (activeChallenge != ChallengeId.HOT_STREAK) {
             return;
@@ -721,19 +964,31 @@ public final class BlitzChallenges {
         if (winStreak >= getActiveTarget()) {
             completeChallenge();
         } else {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + "Win Streaker: "
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + "Win Streaker: "
                     + winStreak + "/" + getActiveTarget() + " wins.");
         }
     }
 
     public static void onLocalKill(Minecraft mc) {
-        if (activeChallenge == null || mc == null) {
+        if (!GomodInternalFeatures.isBlitzChallengesEnabled() || activeChallenge == null || mc == null) {
             return;
         }
-        if (!GameContext.isBlitzGameActive(mc) && !GameContext.isBlitzDeathmatchPhase(mc)) {
+        if (GameContext.isHypixelReplayWatching(mc)) {
+            return;
+        }
+        boolean strictActive = GameContext.isStrictBlitzMatchContext(mc) && !GameContext.isBlitzGameOverSidebar(mc);
+        boolean deathmatch = GameContext.isBlitzDeathmatchPhase(mc);
+        if (!strictActive && !deathmatch) {
             return;
         }
         if (!isModeAllowed(mc)) {
+            return;
+        }
+        handleLocalKill(deathmatch);
+    }
+
+    static void handleLocalKill(boolean deathmatch) {
+        if (activeChallenge == null) {
             return;
         }
 
@@ -741,7 +996,7 @@ public final class BlitzChallenges {
         sessionTotalKills++;
         crossGameKillStreak++;
 
-        if (GameContext.isBlitzDeathmatchPhase(mc)) {
+        if (deathmatch) {
             deathmatchKillsThisGame++;
         }
 
@@ -758,7 +1013,7 @@ public final class BlitzChallenges {
                 checkNumericProgress(currentGameKills);
                 break;
             case RAMPAGE:
-                if (GameContext.isBlitzDeathmatchPhase(mc)) {
+                if (deathmatch) {
                     checkNumericProgress(deathmatchKillsThisGame);
                 }
                 break;
@@ -776,9 +1031,22 @@ public final class BlitzChallenges {
     }
 
     public static void onLocalDeath() {
-        if (activeChallenge == null) {
+        if (!GomodInternalFeatures.isBlitzChallengesEnabled() || activeChallenge == null) {
             return;
         }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc != null) {
+            if (GameContext.isHypixelReplayWatching(mc)) {
+                return;
+            }
+            if (!inLiveBlitzMatch && !GameContext.isStrictBlitzMatchContext(mc)) {
+                return;
+            }
+        }
+        handleLocalDeath();
+    }
+
+    static void handleLocalDeath() {
         if (activeChallenge == ChallengeId.KILL_STREAK) {
             failChallenge("You died.");
         }
@@ -816,8 +1084,7 @@ public final class BlitzChallenges {
             if (mc.theWorld == null || mc.theWorld.getScoreboard() == null) {
                 return false;
             }
-            net.minecraft.scoreboard.ScoreObjective objective =
-                    mc.theWorld.getScoreboard().getObjectiveInDisplaySlot(1);
+            ScoreObjective objective = mc.theWorld.getScoreboard().getObjectiveInDisplaySlot(1);
             if (objective == null) {
                 return false;
             }
@@ -825,10 +1092,33 @@ public final class BlitzChallenges {
             if (name == null) {
                 return false;
             }
-            String clean = name.replaceAll("\u00A7.", "").toLowerCase(Locale.ROOT);
+            String clean = MinecraftFormatting.stripSectionCodes(name).toLowerCase(Locale.ROOT);
             return clean.contains("team");
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static void sendChat(String message) {
+        if (message == null) {
+            return;
+        }
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.thePlayer != null) {
+                Main.sendMessage(message);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void playChallengeSound(String sound, float volume, float pitch) {
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null && mc.thePlayer != null) {
+                mc.thePlayer.playSound(sound, volume, pitch);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -838,21 +1128,20 @@ public final class BlitzChallenges {
         }
         String key = tierKey(activeChallenge, activeTierIndex);
         completedTierKeys.add(key);
-        ConfigManager.addBlitzChallengeCompletedTier(key);
+        if (persistConfigEnabled) {
+            ConfigManager.addBlitzChallengeCompletedTier(key);
+        }
 
         boolean challengeFullyComplete = activeTierIndex >= activeChallenge.getTierCount() - 1;
-        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Challenge complete! "
+        sendChat(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Challenge complete! "
                 + EnumChatFormatting.GOLD + activeChallenge.getDisplayName()
                 + EnumChatFormatting.GREEN + " " + formatTierRoman(activeTierIndex));
         if (challengeFullyComplete) {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GOLD + "Badge unlocked: "
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.GOLD + "Badge unlocked: "
                     + EnumChatFormatting.YELLOW + activeChallenge.getDisplayName()
                     + EnumChatFormatting.GRAY + " — open Blitz Challenges to equip it.");
         }
-        try {
-            Minecraft.getMinecraft().thePlayer.playSound("random.levelup", 1.0f, 1.2f);
-        } catch (Throwable ignored) {
-        }
+        playChallengeSound("random.levelup", 1.0f, 1.2f);
         clearActiveChallenge();
     }
 
@@ -860,13 +1149,10 @@ public final class BlitzChallenges {
         if (activeChallenge == null) {
             return;
         }
-        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED + "Challenge failed: "
+        sendChat(Main.CHAT_PREFIX + EnumChatFormatting.RED + "Challenge failed: "
                 + activeChallenge.getDisplayName() + " " + formatTierRoman(activeTierIndex)
                 + EnumChatFormatting.GRAY + " — " + reason);
-        try {
-            Minecraft.getMinecraft().thePlayer.playSound("random.break", 1.0f, 0.8f);
-        } catch (Throwable ignored) {
-        }
+        playChallengeSound("random.break", 1.0f, 0.8f);
         clearActiveChallenge();
     }
 
@@ -876,6 +1162,9 @@ public final class BlitzChallenges {
 
     /** @param editorPreview when true, draws sample lines in HUD Editor / module settings even without an active challenge */
     public static void renderHud(boolean editorPreview) {
+        if (!GomodInternalFeatures.isBlitzChallengesEnabled()) {
+            return;
+        }
         if (!hudEnabled && !editorPreview) {
             return;
         }
@@ -886,33 +1175,33 @@ public final class BlitzChallenges {
         if (mc == null || mc.fontRendererObj == null) {
             return;
         }
-        List<String> lines = editorPreview && activeChallenge == null
-                ? buildPreviewHudLines()
-                : buildHudLines();
-        if (lines.isEmpty()) {
+        List<SidebarRow> rows = editorPreview && activeChallenge == null
+                ? buildPreviewSidebarRows()
+                : buildSidebarRows();
+        if (rows.isEmpty()) {
             return;
         }
-        drawHudPanel(mc, lines);
+        drawHudPanel(mc, rows);
     }
 
     public static void drawPreviewPanel(Minecraft mc) {
-        if (mc == null || mc.fontRendererObj == null) {
+        if (!GomodInternalFeatures.isBlitzChallengesEnabled() || mc == null || mc.fontRendererObj == null) {
             return;
         }
-        drawHudPanel(mc, buildPreviewHudLines());
+        drawHudPanel(mc, buildPreviewSidebarRows());
     }
 
     public static void getHudBounds(Minecraft mc, boolean preview, int[] outBounds) {
         if (outBounds == null || outBounds.length < 4 || mc == null || mc.fontRendererObj == null) {
             return;
         }
-        List<String> lines = preview || activeChallenge != null
-                ? (activeChallenge != null ? buildHudLines() : buildPreviewHudLines())
-                : buildPreviewHudLines();
-        if (lines.isEmpty()) {
-            lines = buildPreviewHudLines();
+        List<SidebarRow> rows = preview || activeChallenge != null
+                ? (activeChallenge != null ? buildSidebarRows() : buildPreviewSidebarRows())
+                : buildPreviewSidebarRows();
+        if (rows.isEmpty()) {
+            rows = buildPreviewSidebarRows();
         }
-        int[] size = measurePanelSize(mc, lines);
+        int[] size = measureSidebarSize(mc, rows);
         pivotRectToScreen(hudPosX, hudPosY, hudScale, hudPosX, hudPosY,
                 hudPosX + size[0], hudPosY + size[1], outBounds);
     }
@@ -932,15 +1221,116 @@ public final class BlitzChallenges {
         return false;
     }
 
-    private static List<String> buildPreviewHudLines() {
-        List<String> lines = new ArrayList<>();
-        lines.add("Blood Hour I");
-        lines.add("Kills: 7/10");
-        lines.add("42:15 remaining");
-        return lines;
+    public static String getSidebarTitle() {
+        return EnumChatFormatting.GOLD + "" + EnumChatFormatting.BOLD + "BLITZ CHALLENGES";
     }
 
-    /** Unscaled panel width/height for the given lines. */
+    public static List<SidebarRow> buildPreviewSidebarRows() {
+        List<SidebarRow> rows = new ArrayList<>();
+        rows.add(new SidebarRow("Challenge", "Blood Hour I", 0xFFFFC857));
+        rows.add(new SidebarRow("Kills", "7/10", 0xFF65D68A));
+        rows.add(new SidebarRow("Time Left", "42:15", 0xFF7DD3FC));
+        return rows;
+    }
+
+    public static List<SidebarRow> buildSidebarRows() {
+        return buildSidebarRows(System.currentTimeMillis());
+    }
+
+    static List<SidebarRow> buildSidebarRows(long nowMs) {
+        List<SidebarRow> rows = new ArrayList<>();
+        if (activeChallenge == null) {
+            return rows;
+        }
+        int target = getActiveTarget();
+        rows.add(new SidebarRow("Challenge",
+                activeChallenge.getDisplayName() + " " + formatTierRoman(activeTierIndex), 0xFFFFC857));
+
+        switch (activeChallenge) {
+            case BLOOD_HOUR:
+            case NO_MERCY:
+                rows.add(new SidebarRow("Kills", sessionTotalKills + "/" + target,
+                        progressColor(sessionTotalKills, target)));
+                if (activeChallenge == ChallengeId.NO_MERCY) {
+                    rows.add(new SidebarRow("Games", gamesCompletedThisSession + "/2",
+                            gamesCompletedThisSession >= 1 ? 0xFFFFAA00 : 0xFFEAF2FA));
+                }
+                break;
+            case MASSACRE: {
+                int count = waitingForFirstCageOpen ? 0 : currentGameKills;
+                rows.add(new SidebarRow("Kills", count + "/" + target, progressColor(count, target)));
+                break;
+            }
+            case RAMPAGE: {
+                int count = waitingForFirstCageOpen ? 0 : deathmatchKillsThisGame;
+                rows.add(new SidebarRow("DM Kills", count + "/" + target, progressColor(count, target)));
+                break;
+            }
+            case FIRST_BLOOD:
+                rows.add(new SidebarRow("Pre-kit", firstBloodKillsThisGame + "/" + target,
+                        progressColor(firstBloodKillsThisGame, target)));
+                break;
+            case HOT_STREAK:
+                rows.add(new SidebarRow("Win Streak", winStreak + "/" + target,
+                        progressColor(winStreak, target)));
+                break;
+            case KILL_STREAK:
+                rows.add(new SidebarRow("Kill Streak", crossGameKillStreak + "/" + target,
+                        progressColor(crossGameKillStreak, target)));
+                break;
+            default:
+                break;
+        }
+
+        if (waitingForFirstCageOpen) {
+            rows.add(new SidebarRow("Status", "Waiting...", 0xFFFFFF55));
+        } else if (activeChallenge.getTimeLimitMs() > 0L && timerDeadlineMs > 0L) {
+            long remaining = Math.max(0L, timerDeadlineMs - nowMs);
+            int timeColor = remaining <= 300_000L ? 0xFFFF6B78 : 0xFF7DD3FC;
+            rows.add(new SidebarRow("Time Left", formatRemaining(remaining), timeColor));
+        }
+
+        return rows;
+    }
+
+    private static int progressColor(int current, int target) {
+        if (target > 0 && current >= target) {
+            return 0xFF65D68A;
+        }
+        return current > 0 ? 0xFF65D68A : 0xFFEAF2FA;
+    }
+
+    /** Unscaled sidebar width/height for the given rows. */
+    public static int[] measureSidebarSize(Minecraft mc, List<SidebarRow> rows) {
+        if (mc == null || mc.fontRendererObj == null || rows == null || rows.isEmpty()) {
+            return new int[] { 120, 44 };
+        }
+        FontRenderer fr = mc.fontRendererObj;
+        int padX = 6;
+        int headerPadY = 3;
+        int bodyPadTop = 3;
+        int bodyPadBottom = 4;
+        int rowGap = 2;
+        int colGap = 14;
+        int minWidth = 120;
+
+        int titleW = fr.getStringWidth(getSidebarTitle());
+        int maxRowW = 0;
+        for (SidebarRow row : rows) {
+            int rowW = fr.getStringWidth(row.label) + colGap + fr.getStringWidth(row.value);
+            if (rowW > maxRowW) {
+                maxRowW = rowW;
+            }
+        }
+        int boxW = Math.max(minWidth, Math.max(titleW + padX * 2, maxRowW + padX * 2));
+        int headerH = fr.FONT_HEIGHT + headerPadY * 2;
+        int bodyH = bodyPadTop + rows.size() * fr.FONT_HEIGHT
+                + Math.max(0, rows.size() - 1) * rowGap + bodyPadBottom;
+        int boxH = headerH + 1 + bodyH;
+        return new int[] { boxW, boxH };
+    }
+
+    /** Unscaled panel width/height for plain text lines (kept for compatibility). */
     public static int[] measurePanelSize(Minecraft mc, List<String> lines) {
         if (mc == null || mc.fontRendererObj == null || lines == null || lines.isEmpty()) {
             return new int[] { 80, 20 };
@@ -957,13 +1347,16 @@ public final class BlitzChallenges {
         return new int[] { boxW, boxH };
     }
 
-    private static void drawHudPanel(Minecraft mc, List<String> lines) {
+    private static void drawHudPanel(Minecraft mc, List<SidebarRow> rows) {
         FontRenderer fr = mc.fontRendererObj;
-        int pad = 3;
-        int lineGap = 1;
-        int[] size = measurePanelSize(mc, lines);
+        int padX = 6;
+        int headerPadY = 3;
+        int bodyPadTop = 3;
+        int rowGap = 2;
+        int[] size = measureSidebarSize(mc, rows);
         int boxW = size[0];
         int boxH = size[1];
+        int headerH = fr.FONT_HEIGHT + headerPadY * 2;
 
         GlStateManager.pushMatrix();
         GlStateManager.enableBlend();
@@ -974,23 +1367,29 @@ public final class BlitzChallenges {
         HudEditorBackgroundMask.pushTransform(hudPosX, hudPosY, hudScale);
 
         if (hudBackgroundOpacity > 0) {
-            HudEditorBackgroundMask.drawRect(hudPosX, hudPosY, hudPosX + boxW, hudPosY + boxH,
-                    (hudBackgroundOpacity << 24) | (hudBackgroundColor & 0xFFFFFF));
+            int headerAlpha = Math.min(255, hudBackgroundOpacity + 24);
+            int rgb = hudBackgroundColor & 0xFFFFFF;
+            HudEditorBackgroundMask.drawRect(hudPosX, hudPosY, hudPosX + boxW, hudPosY + headerH,
+                    (headerAlpha << 24) | rgb);
+            HudEditorBackgroundMask.drawRect(hudPosX, hudPosY + headerH, hudPosX + boxW, hudPosY + headerH + 1,
+                    0x66FFAA00);
+            HudEditorBackgroundMask.drawRect(hudPosX, hudPosY + headerH + 1, hudPosX + boxW, hudPosY + boxH,
+                    (hudBackgroundOpacity << 24) | rgb);
         }
 
-        int ty = hudPosY + pad;
-        for (int i = 0; i < lines.size(); i++) {
-            String plain = lines.get(i);
-            int color = 0xFFFFFF;
-            if (i == 0) {
-                color = 0xFFAA00;
-            } else if (plain.contains("remaining")) {
-                color = 0x55FFFF;
-            }
-            HudModuleTextDraw.draw(fr, plain, hudPosX + pad, ty, color, hudTextShadow);
-            ty += fr.FONT_HEIGHT + lineGap;
+        String title = getSidebarTitle();
+        int titleX = hudPosX + (boxW - fr.getStringWidth(title)) / 2;
+        HudModuleTextDraw.draw(fr, title, titleX, hudPosY + headerPadY, 0xFFFFFF, hudTextShadow);
+
+        int ty = hudPosY + headerH + 1 + bodyPadTop;
+        for (SidebarRow row : rows) {
+            HudModuleTextDraw.draw(fr, row.label, hudPosX + padX, ty, 0xFFD0D8E0, hudTextShadow);
+            int valW = fr.getStringWidth(row.value);
+            HudModuleTextDraw.draw(fr, row.value, hudPosX + boxW - padX - valW, ty, row.valueColor, hudTextShadow);
+            ty += fr.FONT_HEIGHT + rowGap;
         }
 
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
         GlStateManager.disableBlend();
         HudEditorBackgroundMask.popTransform();
         GlStateManager.popMatrix();
@@ -1026,18 +1425,10 @@ public final class BlitzChallenges {
                 }
                 break;
             case MASSACRE:
-                if (waitingForFirstCageOpen) {
-                    lines.add("Kills this game: 0/" + target);
-                } else {
-                    lines.add("Kills this game: " + currentGameKills + "/" + target);
-                }
+                lines.add("Kills this game: " + (waitingForFirstCageOpen ? 0 : currentGameKills) + "/" + target);
                 break;
             case RAMPAGE:
-                if (waitingForFirstCageOpen) {
-                    lines.add("DM kills: 0/" + target);
-                } else {
-                    lines.add("DM kills: " + deathmatchKillsThisGame + "/" + target);
-                }
+                lines.add("DM kills: " + (waitingForFirstCageOpen ? 0 : deathmatchKillsThisGame) + "/" + target);
                 break;
             case FIRST_BLOOD:
                 if (firstBloodWindowOpen) {
@@ -1196,12 +1587,14 @@ public final class BlitzChallenges {
             String key = tierKey(id, i);
             if (!completedTierKeys.contains(key)) {
                 completedTierKeys.add(key);
-                ConfigManager.addBlitzChallengeCompletedTier(key);
+                if (persistConfigEnabled) {
+                    ConfigManager.addBlitzChallengeCompletedTier(key);
+                }
                 added++;
             }
         }
         if (added > 0 && isFullyCompleted(id)) {
-            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GOLD + "Badge unlocked: "
+            sendChat(Main.CHAT_PREFIX + EnumChatFormatting.GOLD + "Badge unlocked: "
                     + EnumChatFormatting.YELLOW + id.getDisplayName());
         }
         return added;
@@ -1217,11 +1610,13 @@ public final class BlitzChallenges {
         for (int i = start; i < id.getTierCount(); i++) {
             String key = tierKey(id, i);
             if (completedTierKeys.remove(key)) {
-                ConfigManager.removeBlitzChallengeCompletedTier(key);
+                if (persistConfigEnabled) {
+                    ConfigManager.removeBlitzChallengeCompletedTier(key);
+                }
                 removed++;
             }
         }
-        if (removed > 0) {
+        if (removed > 0 && persistConfigEnabled) {
             BlitzChallengeBadgeEquip.removeBadge(id.getKey());
         }
         return removed;
@@ -1230,7 +1625,16 @@ public final class BlitzChallenges {
     /** Dev-only: wipe all completed challenge tiers. */
     public static void debugClearAllChallenges() {
         completedTierKeys.clear();
-        ConfigManager.clearBlitzChallengesCompletedTiers();
-        BlitzChallengeBadgeEquip.clearAllBadges();
+        if (persistConfigEnabled) {
+            ConfigManager.clearBlitzChallengesCompletedTiers();
+            BlitzChallengeBadgeEquip.clearAllBadges();
+        }
+    }
+
+    /** Test-only reset that clears runtime state and completed tiers without touching disk config. */
+    static void resetForTest(boolean persistConfig) {
+        persistConfigEnabled = persistConfig;
+        completedTierKeys.clear();
+        clearActiveChallenge();
     }
 }

@@ -4,6 +4,7 @@ import me.napim.gomod.features.ConfigManager;
 import me.napim.gomod.features.HudEditorCenterGuides;
 import me.napim.gomod.features.BlitzChallenges;
 import me.napim.gomod.features.BlitzKitTimerHUD;
+import me.napim.gomod.features.DeathmatchTimerBossBar;
 import me.napim.gomod.features.IncomingScreenshotOverlay;
 import me.napim.gomod.features.FriendInventoryHUD;
 import me.napim.gomod.features.HorseDonkeyTracker;
@@ -29,6 +30,7 @@ import net.minecraft.util.ResourceLocation;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 
+import java.awt.Rectangle;
 import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -252,8 +254,15 @@ public class GomodHudEditorGUI extends GuiScreen {
         } catch (Throwable ignored) {
         }
 
+        DeathmatchTimerBossBar.renderHudEditorPreview(mc);
+
         try {
-            BlitzChallenges.renderHud(true);
+        if (me.napim.gomod.GomodInternalFeatures.isBlitzChallengesEnabled()) {
+            try {
+                BlitzChallenges.renderHud(true);
+            } catch (Throwable ignored) {
+            }
+        }
         } catch (Throwable ignored) {
         }
 
@@ -375,8 +384,10 @@ public class GomodHudEditorGUI extends GuiScreen {
                 return false;
             case BLITZ_KIT_TIMER_HUD:
                 return ConfigManager.isBlitzKitTimerHudEnabled();
+            case DEATHMATCH_TIMER_HUD:
+                return ConfigManager.isDeathmatchTimerBossBarEnabled();
             case BLITZ_CHALLENGES_HUD:
-                return ConfigManager.isBlitzChallengesHudEnabled();
+                return me.napim.gomod.GomodInternalFeatures.isBlitzChallengesEnabled() && ConfigManager.isBlitzChallengesHudEnabled();
             case INCOMING_SCREENSHOT_OVERLAY:
                 return ConfigManager.isIncomingScreenshotOverlayEnabled();
             default:
@@ -707,7 +718,15 @@ public class GomodHudEditorGUI extends GuiScreen {
         if (ConfigManager.isBlitzKitTimerHudEnabled()) {
             layouts.add(getBlitzKitTimerHudLayout(mc));
         }
-        layouts.add(getBlitzChallengesHudLayout(mc));
+        Rectangle deathmatchBounds = DeathmatchTimerBossBar.getHudBounds(new ScaledResolution(mc));
+        int deathmatchOutlineTop = deathmatchBounds.y - 2;
+        layouts.add(new HudLayout(HudWidgetType.DEATHMATCH_TIMER_HUD, "Deathmatch Timer",
+                deathmatchBounds.x + deathmatchBounds.width / 2, deathmatchBounds.y,
+                deathmatchBounds.x, deathmatchOutlineTop, deathmatchBounds.width,
+                deathmatchBounds.y + deathmatchBounds.height - deathmatchOutlineTop));
+        if (me.napim.gomod.GomodInternalFeatures.isBlitzChallengesEnabled()) {
+            layouts.add(getBlitzChallengesHudLayout(mc));
+        }
         layouts.add(getIncomingScreenshotHudLayout(mc));
         return layouts;
     }
@@ -1387,8 +1406,11 @@ public class GomodHudEditorGUI extends GuiScreen {
             case BLITZ_KIT_TIMER_HUD:
                 openMoreHudSettings(MoreHudSettingsGUI.Panel.BLITZ_KIT_TIMER, layout);
                 break;
+            case DEATHMATCH_TIMER_HUD:
+                mc.displayGuiScreen(new DeathmatchTimerSettingsGUI(this));
+                break;
             case BLITZ_CHALLENGES_HUD:
-                mc.displayGuiScreen(new BlitzChallengesHUDGUI(this));
+                if (me.napim.gomod.GomodInternalFeatures.isBlitzChallengesEnabled()) { mc.displayGuiScreen(new BlitzChallengesHUDGUI(this)); }
                 break;
             case INCOMING_SCREENSHOT_OVERLAY:
                 openMoreHudSettings(MoreHudSettingsGUI.Panel.INCOMING_SCREENSHOT, layout);
@@ -1728,6 +1750,11 @@ public class GomodHudEditorGUI extends GuiScreen {
                 ConfigManager.setBlitzKitTimerHudPosY(anchorY);
                 break;
             }
+            case DEATHMATCH_TIMER_HUD: {
+                ScaledResolution sr = new ScaledResolution(Minecraft.getMinecraft());
+                ConfigManager.setDeathmatchTimerHudPosition(anchorX - sr.getScaledWidth() / 2, anchorY);
+                break;
+            }
             case BLITZ_CHALLENGES_HUD:
                 BlitzChallenges.setCustomPosition(anchorX, anchorY);
                 break;
@@ -2030,6 +2057,9 @@ public class GomodHudEditorGUI extends GuiScreen {
     }
 
     private ResizeCorner getHoveredResizeCorner(HudLayout layout, int mouseX, int mouseY) {
+        if (layout.type == HudWidgetType.DEATHMATCH_TIMER_HUD) {
+            return null;
+        }
         for (ResizeCorner corner : ResizeCorner.values()) {
             HandleBounds handle = getHandleBounds(layout, corner);
             if (handle.contains(mouseX, mouseY)) {
@@ -2416,6 +2446,7 @@ public class GomodHudEditorGUI extends GuiScreen {
         MORE_HUD_FLAME_COMPACT_ICON,
         MORE_HUD_FLAME_COMPACT_TIMER,
         BLITZ_KIT_TIMER_HUD,
+        DEATHMATCH_TIMER_HUD,
         BLITZ_CHALLENGES_HUD,
         INCOMING_SCREENSHOT_OVERLAY
     }

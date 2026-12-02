@@ -13,6 +13,7 @@ import net.minecraft.client.entity.EntityOtherPlayerMP;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.ResourceLocation;
 
@@ -24,6 +25,7 @@ import java.util.Calendar;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -49,6 +51,9 @@ public final class SocialChatDraw {
     private static final int MIN_BUBBLE_W = 34;
     private static final int SCREENSHOT_THUMB_MAX_W = 200;
     private static final int SCREENSHOT_THUMB_MAX_H = 112;
+    // Chat bubbles are measured in GUI units, which can span several framebuffer pixels each.
+    private static final int SCREENSHOT_THUMB_PIXEL_SCALE = 4;
+    private static final int SCREENSHOT_TEXTURE_LIMIT = 32;
     private static final int SCREENSHOT_PLACEHOLDER_H = 48;
     private static final int CAPE_RECEIPT_H = 108;
     private static final int CAPE_RECEIPT_MIN_W = 230;
@@ -57,10 +62,8 @@ public final class SocialChatDraw {
     private static final int CAPE_SHEET_H = 28;
 
     private static final SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("MMMM d, yyyy", Locale.US);
-    private static final Map<String, ResourceLocation> screenshotTextureCache = new HashMap<String, ResourceLocation>();
+    private static final Map<String, DynamicTexture> screenshotTextureCache = new LinkedHashMap<>(16, 0.75F, true);
     private static final Map<String, int[]> screenshotDimCache = new HashMap<String, int[]>();
-    private static final Map<String, File> screenshotResolvedFileCache = new HashMap<String, File>();
-    private static final Set<String> screenshotMissingCache = new HashSet<String>();
     private static final Set<String> screenshotTextureLoading = new HashSet<String>();
     private static final Set<String> screenshotTextureFailed = new HashSet<String>();
     private static final Map<String, ResourceLocation> capeReceiptTextureCache = new HashMap<String, ResourceLocation>();
@@ -512,15 +515,17 @@ public final class SocialChatDraw {
         int[] thumb = screenshotThumbSize(mc, chatPeer, m, bubbleW - bubblePadX() * 2);
         int ix = bx + bubblePadX();
         int iy = y + bubblePadY();
-        File shotFile = resolveChatScreenshotFileCached(mc, chatPeer, m);
+        File shotFile = PlayerScreenshotFiles.resolveChatScreenshotFile(mc, chatPeer, m);
         if (shotFile != null && shotFile.isFile()) {
             screenshotHits.add(new ScreenshotHit(shotFile, bx, y, bubbleW, bubbleH));
         }
-        ResourceLocation tex = shotFile == null ? null : textureForFile(mc, shotFile);
+        DynamicTexture tex = shotFile == null ? null : textureForFile(mc, shotFile);
         if (tex != null) {
             GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
-            mc.getTextureManager().bindTexture(tex);
-            Gui.drawModalRectWithCustomSizedTexture(ix, iy, 0, 0, thumb[0], thumb[1], thumb[0], thumb[1]);
+            GlStateManager.bindTexture(tex.getGlTextureId());
+            int[] pixels = imageDimensions(shotFile);
+            Gui.drawScaledCustomSizeModalRect(ix, iy, 0, 0, pixels[0], pixels[1],
+                    thumb[0], thumb[1], pixels[0], pixels[1]);
         } else {
             fr.drawString(EnumChatFormatting.GRAY + "Screenshot unavailable",
                     ix, iy + (thumb[1] - 8) / 2, SocialTheme.TEXT_DIM);
@@ -643,7 +648,7 @@ public final class SocialChatDraw {
 
     private static int[] screenshotThumbSize(Minecraft mc, String chatPeer, GomodSocialChat.Message m, int innerMaxW) {
         int maxW = Math.max(60, Math.min(SCREENSHOT_THUMB_MAX_W, innerMaxW));
-        File file = resolveChatScreenshotFileCached(mc, chatPeer, m);
+        File file = PlayerScreenshotFiles.resolveChatScreenshotFile(mc, chatPeer, m);
         if (file == null) {
             return new int[] { maxW, SCREENSHOT_PLACEHOLDER_H };
         }
@@ -726,59 +731,29 @@ public final class SocialChatDraw {
         return new int[] { 16, 9 };
     }
 
-    private static File resolveChatScreenshotFileCached(Minecraft mc, String chatPeer, GomodSocialChat.Message m) {
-        String key = screenshotMessageKey(chatPeer, m);
-        if (key.isEmpty()) {
-            return null;
-        }
-        if (screenshotMissingCache.contains(key)) {
-            return null;
-        }
-        File cached = screenshotResolvedFileCache.get(key);
-        if (cached != null) {
-            if (cached.isFile()) {
-                return cached;
-            }
-            screenshotResolvedFileCache.remove(key);
-            screenshotMissingCache.add(key);
-            return null;
-        }
-        File resolved = PlayerScreenshotFiles.resolveChatScreenshotFile(mc, chatPeer, m);
-        if (resolved != null && resolved.isFile()) {
-            screenshotResolvedFileCache.put(key, resolved);
-            return resolved;
-        }
-        screenshotMissingCache.add(key);
-        return null;
-    }
-
-    private static String screenshotMessageKey(String chatPeer, GomodSocialChat.Message m) {
-        if (m == null || !"screenshot".equalsIgnoreCase(m.kind)) {
-            return "";
-        }
-        return (chatPeer == null ? "" : chatPeer.trim().toLowerCase(Locale.ROOT)) + "|"
-                + (m.from == null ? "" : m.from.trim().toLowerCase(Locale.ROOT)) + "|"
-                + m.ts + "|"
-                + (m.text == null ? "" : m.text.trim().toLowerCase(Locale.ROOT));
-    }
-
     private static int[] fitThumb(int maxW, int maxH, int imgW, int imgH) {
         if (imgW <= 0 || imgH <= 0) {
             return new int[] { maxW, SCREENSHOT_PLACEHOLDER_H };
         }
         float scale = Math.min((float) maxW / (float) imgW, (float) maxH / (float) imgH);
         scale = Math.min(scale, 1.0F);
-        int w = Math.max(48, Math.round(imgW * scale));
-        int h = Math.max(36, Math.round(imgH * scale));
+        int w = Math.max(1, Math.round(imgW * scale));
+        int h = Math.max(1, Math.round(imgH * scale));
         return new int[] { w, h };
     }
 
-    private static ResourceLocation textureForFile(Minecraft mc, File file) {
+    static BufferedImage loadScreenshotThumbnail(File file) {
+        return ScreenshotImageTextureUtil.loadThumbnailFromFile(file,
+                SCREENSHOT_THUMB_MAX_W * SCREENSHOT_THUMB_PIXEL_SCALE,
+                SCREENSHOT_THUMB_MAX_H * SCREENSHOT_THUMB_PIXEL_SCALE);
+    }
+
+    private static DynamicTexture textureForFile(Minecraft mc, File file) {
         if (mc == null || file == null || !file.isFile()) {
             return null;
         }
         String key = file.getAbsolutePath();
-        ResourceLocation cached = screenshotTextureCache.get(key);
+        DynamicTexture cached = screenshotTextureCache.get(key);
         if (cached != null) {
             return cached;
         }
@@ -791,11 +766,7 @@ public final class SocialChatDraw {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final BufferedImage thumb = ScreenshotImageTextureUtil.loadThumbnailFromFile(
-                        thumbFile, SCREENSHOT_THUMB_MAX_W, SCREENSHOT_THUMB_MAX_H);
-                if (client == null) {
-                    return;
-                }
+                final BufferedImage thumb = loadScreenshotThumbnail(thumbFile);
                 client.addScheduledTask(new Runnable() {
                     @Override
                     public void run() {
@@ -805,11 +776,12 @@ public final class SocialChatDraw {
                             return;
                         }
                         screenshotDimCache.put(key, new int[] { thumb.getWidth(), thumb.getHeight() });
-                        ResourceLocation rl = ScreenshotImageTextureUtil.registerDynamicTexture(client, thumb, "soc_chat");
-                        if (rl != null) {
-                            screenshotTextureCache.put(key, rl);
-                        } else {
-                            screenshotTextureFailed.add(key);
+                        DynamicTexture texture = new DynamicTexture(thumb);
+                        texture.setBlurMipmap(true, false);
+                        screenshotTextureCache.put(key, texture);
+                        if (screenshotTextureCache.size() > SCREENSHOT_TEXTURE_LIMIT) {
+                            String oldest = screenshotTextureCache.keySet().iterator().next();
+                            screenshotTextureCache.remove(oldest).deleteGlTexture();
                         }
                     }
                 });

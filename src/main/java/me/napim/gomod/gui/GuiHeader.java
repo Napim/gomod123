@@ -387,7 +387,8 @@ public final class GuiHeader {
     }
 
     /**
-     * Matches 1.8.9 {@link FontRenderer#getStringWidth(String)} formatting behaviour (bold adds +1 per glyph).
+     * Delegates to {@link FontRenderer#getStringWidth(String)} after normalizing formatting codes
+     * ({@link #normalizeFormattingForGetStringWidth(String)}) so color resets match draw layout.
      * Use for centering formatted GUI text (titles, disguise kill brackets, etc.).
      */
     public static int getFormattedStringWidth(FontRenderer fr, String text) {
@@ -417,32 +418,56 @@ public final class GuiHeader {
         if (fr == null || text == null || text.isEmpty()) {
             return 0;
         }
-        int width = 0;
+        boolean prevSkip = MixinStatus.skipFontRendererDisguiseReplace;
+        MixinStatus.skipFontRendererDisguiseReplace = true;
+        try {
+            return fr.getStringWidth(normalizeFormattingForGetStringWidth(text));
+        } finally {
+            MixinStatus.skipFontRendererDisguiseReplace = prevSkip;
+        }
+    }
+
+    /**
+     * Inserts {@code §r} before color codes that follow {@code §l} so {@link FontRenderer#getStringWidth(String)}
+     * clears bold state identically to {@code FontRenderer.renderStringAtPos}.
+     */
+    static String normalizeFormattingForGetStringWidth(String text) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
         boolean bold = false;
-        for (int i = 0; i < text.length(); i++) {
+        StringBuilder out = null;
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
-            if (c == '\u00A7' && i + 1 < text.length()) {
-                int code = "0123456789abcdefklmnor".indexOf(Character.toLowerCase(text.charAt(i + 1)));
+            if (c == '\u00A7' && i + 1 < len) {
+                char codeChar = text.charAt(i + 1);
+                int code = "0123456789abcdefklmnor".indexOf(Character.toLowerCase(codeChar));
                 if (code < 16) {
-                    bold = false;
+                    if (bold) {
+                        if (out == null) {
+                            out = new StringBuilder(len + 4);
+                            out.append(text, 0, i);
+                        }
+                        out.append('\u00A7').append('r');
+                        bold = false;
+                    }
                 } else if (code == 17) {
                     bold = true;
-                } else if (code == 20) {
+                } else if (code == 21) {
                     bold = false;
+                }
+                if (out != null) {
+                    out.append(c).append(codeChar);
                 }
                 i++;
                 continue;
             }
-            int charW = fr.getCharWidth(c);
-            if (charW < 0) {
-                continue;
-            }
-            width += charW;
-            if (bold) {
-                width++;
+            if (out != null) {
+                out.append(c);
             }
         }
-        return width;
+        return out == null ? text : out.toString();
     }
 
     /**

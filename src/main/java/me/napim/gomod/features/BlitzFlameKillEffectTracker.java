@@ -183,14 +183,24 @@ public final class BlitzFlameKillEffectTracker {
             if (mc == null || mc.theWorld == null || mc.theWorld.getScoreboard() == null) {
                 return false;
             }
-            Scoreboard sb = mc.theWorld.getScoreboard();
-            ScoreObjective objective = sb.getObjectiveInDisplaySlot(1);
-            if (objective == null) {
-                return false;
+            return sidebarAlreadyProvidesKillEffect(mc.theWorld.getScoreboard().getObjectiveInDisplaySlot(1));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean sidebarAlreadyProvidesKillEffect(ScoreObjective objective) {
+        if (objective == null) {
+            return false;
+        }
+        try {
+            if (SidebarKeScoreboardMutator.isSidebarRowMutationActive(objective)) {
+                return true;
             }
+            Scoreboard sb = objective.getScoreboard();
             SidebarSnapshot snapshot = SidebarSnapshot.get(sb, objective);
             List<Score> visible = SidebarScoreboardLayout.visibleScoresForSidebarLayout(sb, objective);
-            boolean previousRowIsKillEffect = false;
+            List<String> formattedRows = new ArrayList<>(visible.size());
             for (Score sc : visible) {
                 if (sc == null || sc.getPlayerName() == null) {
                     continue;
@@ -199,13 +209,30 @@ public final class BlitzFlameKillEffectTracker {
                 if (line == null) {
                     line = ScorePlayerTeam.formatPlayerName(sb.getPlayersTeam(sc.getPlayerName()), sc.getPlayerName());
                 }
-                if (ScoreboardDateHider.isKitSidebarTextOrFragment(line)) {
-                    return previousRowIsKillEffect;
-                }
-                String plain = MinecraftFormatting.stripSectionCodes(line).trim();
-                previousRowIsKillEffect = plain.regionMatches(true, 0, "ke:", 0, 3);
+                formattedRows.add(line);
             }
+            return hasExistingKillEffectForKit(formattedRows);
         } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * Testable row policy shared by Forge's scoreboard fallback and alternate client renderers. Rows use native
+     * scoreboard sort order, so the preceding KE row is visually below the Kit row.
+     */
+    static boolean hasExistingKillEffectForKit(List<String> formattedRows) {
+        if (formattedRows == null || formattedRows.isEmpty()) {
+            return false;
+        }
+        boolean previousRowIsKillEffect = false;
+        for (String line : formattedRows) {
+            if (ScoreboardDateHider.isKitSidebarTextOrFragment(line)) {
+                String kitRowPlain = MinecraftFormatting.stripSectionCodes(line).toLowerCase(Locale.ROOT);
+                return previousRowIsKillEffect || kitRowPlain.contains("ke:");
+            }
+            String plain = MinecraftFormatting.stripSectionCodes(line).trim();
+            previousRowIsKillEffect = plain.regionMatches(true, 0, "ke:", 0, 3);
         }
         return false;
     }

@@ -25,8 +25,10 @@ import me.napim.gomod.shareinv.ShareInvManager;
 import me.napim.gomod.util.HudGlState;
 import me.napim.gomod.util.HudGuiItemIcon;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.renderer.entity.RenderItem;
 import net.minecraft.client.network.NetworkPlayerInfo;
 import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.entity.player.EntityPlayer;
@@ -75,6 +77,37 @@ public class InventoryHUD {
     private static int cachedShareInvTooltipDamage;
     private static boolean cachedShareInvTooltipAdvanced;
     private static List<String> cachedShareInvTooltipLines;
+
+    /** Per-world-tick peer lookup cache for {@link #renderTeammateShareInvHud}. */
+    private static String cachedPeerRawName;
+    private static int cachedPeerWorldId = Integer.MIN_VALUE;
+    private static long cachedPeerWorldTime = Long.MIN_VALUE;
+    private static Object cachedPeerNetHandler;
+    private static String cachedPeerDisplayName = "";
+    private static EntityPlayer cachedPeerEntity;
+    private static ResourceLocation cachedPeerSkin;
+
+    /** Cached HUD stat strings/widths to avoid per-frame {@code String.format} and width measurement. */
+    private static int cachedHpBits = Integer.MIN_VALUE;
+    private static int cachedHpMaxBits = Integer.MIN_VALUE;
+    private static FontRenderer cachedHpFr;
+    private static String cachedHpText = "";
+    private static int cachedHpWidth;
+
+    private static int cachedXpLevel = Integer.MIN_VALUE;
+    private static int cachedXpPct = -1;
+    private static FontRenderer cachedXpFr;
+    private static String cachedXpLevelStr = "";
+    private static String cachedXpSuffixStr = "";
+    private static int cachedXpTotalWidth;
+
+    private static long cachedDistTenths = Long.MIN_VALUE;
+    private static long cachedDistVertTenths = Long.MIN_VALUE;
+    private static int cachedDistArrowKind = -1;
+    private static boolean cachedDistVertical;
+    private static FontRenderer cachedDistFr;
+    private static String cachedDistText = "";
+    private static int cachedDistWidth;
 
     /** Friend HUD preview: fixed UUID so the label/head stay correct if the player renames. */
     private static final UUID FRIEND_HUD_PREVIEW_UUID = UUID.fromString("88e6c095-dc99-4b8a-aa49-c5ace4e18784");
@@ -333,10 +366,12 @@ public class InventoryHUD {
 
     public static void render() {
         shareInvTooltipStack = null;
-        boolean hasPlayerInventory;
         Minecraft mc = Minecraft.getMinecraft();
-        boolean onInventorySettingsGui = mc != null && mc.currentScreen instanceof InventoryHUDGUI;
-        boolean onFriendSettingsGui = mc != null && mc.currentScreen instanceof FriendInventoryHUDGUI;
+        if (mc == null) {
+            return;
+        }
+        boolean onInventorySettingsGui = mc.currentScreen instanceof InventoryHUDGUI;
+        boolean onFriendSettingsGui = mc.currentScreen instanceof FriendInventoryHUDGUI;
         if (onInventorySettingsGui && !drawingOnSettingsGui) {
             return;
         }
@@ -344,95 +379,114 @@ public class InventoryHUD {
             return;
         }
         boolean configuring = onInventorySettingsGui;
-        boolean configuringTeammate = onFriendSettingsGui;
-        boolean configuringHudEditor = mc != null && mc.currentScreen instanceof me.napim.gomod.gui.GomodHudEditorGUI;
-        boolean bl = hasPlayerInventory = mc != null && mc.thePlayer != null && mc.thePlayer.inventory != null;
+        boolean configuringHudEditor = mc.currentScreen instanceof me.napim.gomod.gui.GomodHudEditorGUI;
+        boolean hasPlayerInventory = mc.thePlayer != null && mc.thePlayer.inventory != null;
         boolean shareActive = ShareInvManager.isSessionActive();
-        if (!(configuring || configuringTeammate || configuringHudEditor || enabled && hasPlayerInventory || shareActive && hasPlayerInventory)) {
+        boolean drawLocal = configuring || configuringHudEditor
+                || (enabled && hasPlayerInventory
+                        && (force || (mc.currentScreen == null
+                                && !me.napim.gomod.gui.GomodMenuCloseAnim.isActive()))
+                        && (showEmpty || InventoryHUD.hasInventoryItems()));
+        boolean mayDrawTeammate = (!onFriendSettingsGui || drawingOnSettingsGui)
+                && (configuringHudEditor || (shareActive && hasPlayerInventory && FriendInventoryHUD.isEnabled()));
+        if (!drawLocal && !mayDrawTeammate) {
             return;
         }
-        if (!configuring && !configuringTeammate && !configuringHudEditor && !force && mc.currentScreen != null && !shareActive) {
-            return;
-        }
-        if (!configuring && !configuringTeammate && !configuringHudEditor && !force && !shareActive
-                && me.napim.gomod.gui.GomodMenuCloseAnim.isActive()) {
-            return;
-        }
-        if (!(configuring || configuringTeammate || configuringHudEditor || showEmpty || InventoryHUD.hasInventoryItems() || shareActive)) {
-            return;
-        }
-        ScaledResolution scaledResolution = new ScaledResolution(Minecraft.getMinecraft());
-        int screenWidth = scaledResolution.getScaledWidth();
-        int screenHeight = scaledResolution.getScaledHeight();
-        int x = customX;
-        int y = customY;
-        float slotSize = 16.0f * scale;
-        float textureSlotSize = 18.0f * scale;
-        int inventoryWidth = (int)(9.0f * textureSlotSize);
-        int inventoryHeight = (int)(3.0f * textureSlotSize);
-        int borderSize = (int)scale;
-        if (configuringHudEditor && backgroundOpacity > 0) {
-            HudEditorBackgroundMask.reserveRect((int) x, (int) y,
-                    (int) (x + inventoryWidth), (int) (y + inventoryHeight));
-        }
-        GlStateManager.enableBlend();
-        GlStateManager.color((float)1.0f, (float)1.0f, (float)1.0f, (float)((float)backgroundOpacity / 255.0f));
-        try {
-            Minecraft.getMinecraft().getTextureManager().bindTexture(InventoryHUD.getInventoryTexture());
-            int textureStartX = 7;
-            int textureStartY = 83;
-            int textureWidth = 162;
-            int textureHeight = 54;
-            Gui.drawScaledCustomSizeModalRect((int)x, (int)y, (float)textureStartX, (float)textureStartY, (int)textureWidth, (int)textureHeight, (int)inventoryWidth, (int)inventoryHeight, (float)256.0f, (float)256.0f);
-            textureLoaded = true;
-        }
-        catch (Exception e) {
+        ScaledResolution scaledResolution = new ScaledResolution(mc);
+        if (drawLocal) {
+            int x = customX;
+            int y = customY;
+            float textureSlotSize = 18.0f * scale;
+            int inventoryWidth = (int) (9.0f * textureSlotSize);
+            int inventoryHeight = (int) (3.0f * textureSlotSize);
+            if (configuringHudEditor && backgroundOpacity > 0) {
+                HudEditorBackgroundMask.reserveRect(x, y, x + inventoryWidth, y + inventoryHeight);
+            }
+            GlStateManager.enableBlend();
+            GlStateManager.color(1.0f, 1.0f, 1.0f, (float) backgroundOpacity / 255.0f);
             try {
-                int backgroundColorWithOpacity = backgroundOpacity << 24 | backgroundColor;
-                Gui.drawRect((int)x, (int)y, (int)(x + inventoryWidth), (int)(y + inventoryHeight), (int)backgroundColorWithOpacity);
-                textureLoaded = false;
+                mc.getTextureManager().bindTexture(InventoryHUD.getInventoryTexture());
+                Gui.drawScaledCustomSizeModalRect(x, y, 7.0f, 83.0f, 162, 54,
+                        inventoryWidth, inventoryHeight, 256.0f, 256.0f);
+                textureLoaded = true;
+            } catch (Exception e) {
+                try {
+                    int backgroundColorWithOpacity = backgroundOpacity << 24 | backgroundColor;
+                    Gui.drawRect(x, y, x + inventoryWidth, y + inventoryHeight, backgroundColorWithOpacity);
+                    textureLoaded = false;
+                } catch (Exception ignored) {
+                    textureLoaded = false;
+                }
             }
-            catch (Exception ignored) {
-                textureLoaded = false;
-            }
-        }
-        GlStateManager.color((float)1.0f, (float)1.0f, (float)1.0f, (float)1.0f);
-        GlStateManager.enableBlend();
-        GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
-        if (hasPlayerInventory) {
-            for (int row = 0; row < 3; ++row) {
-                for (int col = 0; col < 9; ++col) {
-                    float slotTopLeftX = (float)x + (float)col * textureSlotSize + 1.0f;
-                    float slotTopLeftY = (float)y + (float)row * textureSlotSize + 0.5f;
-                    int inventorySlot = row * 9 + col + 9;
-                    ItemStack itemStack = Minecraft.getMinecraft().thePlayer.inventory.getStackInSlot(inventorySlot);
-                    if (itemStack == null) continue;
-                    GlStateManager.pushMatrix();
-                    try {
+            GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
+            GlStateManager.enableBlend();
+            GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+            if (hasPlayerInventory) {
+                boolean drawUnderlays = BestArmorDisplay.isOverlayActiveInContext(mc)
+                        || UselessItemOverlay.isOverlayActiveInContext(mc);
+                if (drawUnderlays) {
+                    for (int row = 0; row < 3; ++row) {
+                        for (int col = 0; col < 9; ++col) {
+                            int inventorySlot = row * 9 + col + 9;
+                            ItemStack itemStack = mc.thePlayer.inventory.getStackInSlot(inventorySlot);
+                            if (itemStack == null) continue;
+                            float slotTopLeftX = (float) x + (float) col * textureSlotSize + 1.0f;
+                            float slotTopLeftY = (float) y + (float) row * textureSlotSize + 0.5f;
+                            GlStateManager.pushMatrix();
+                            try {
+                                GlStateManager.translate(slotTopLeftX, slotTopLeftY, 0.0f);
+                                GlStateManager.scale(scale, scale, 1.0f);
+                                InventoryQolHudUnderlay.renderSlot(inventorySlot, 0, 0, mc.thePlayer,
+                                        InventoryQolHudUnderlay.SOURCE_INVENTORY_HUD);
+                            } finally {
+                                GlStateManager.popMatrix();
+                            }
+                        }
+                    }
+                }
+                HudGuiItemIcon.beginInventoryHudItemBatch(mc);
+                try {
+                    for (int row = 0; row < 3; ++row) {
+                        for (int col = 0; col < 9; ++col) {
+                            int inventorySlot = row * 9 + col + 9;
+                            ItemStack itemStack = mc.thePlayer.inventory.getStackInSlot(inventorySlot);
+                            if (itemStack == null) continue;
+                            float slotTopLeftX = (float) x + (float) col * textureSlotSize + 1.0f;
+                            float slotTopLeftY = (float) y + (float) row * textureSlotSize + 0.5f;
+                            HudGuiItemIcon.drawInventoryHudSlotInBatch(mc, itemStack, slotTopLeftX, slotTopLeftY,
+                                    scale, scaledResolution);
+                        }
+                    }
+                } finally {
+                    HudGuiItemIcon.endInventoryHudItemBatch(mc);
+                }
+                RenderItem renderItem = mc.getRenderItem();
+                FontRenderer fr = mc.fontRendererObj;
+                for (int row = 0; row < 3; ++row) {
+                    for (int col = 0; col < 9; ++col) {
+                        int inventorySlot = row * 9 + col + 9;
+                        ItemStack itemStack = mc.thePlayer.inventory.getStackInSlot(inventorySlot);
+                        if (itemStack == null || (itemStack.stackSize == 1 && !itemStack.isItemDamaged())) {
+                            continue;
+                        }
+                        float slotTopLeftX = (float) x + (float) col * textureSlotSize + 1.0f;
+                        float slotTopLeftY = (float) y + (float) row * textureSlotSize + 0.5f;
+                        GlStateManager.pushMatrix();
                         GlStateManager.translate(slotTopLeftX, slotTopLeftY, 0.0f);
                         GlStateManager.scale(scale, scale, 1.0f);
-                        InventoryQolHudUnderlay.renderSlot(inventorySlot, 0, 0, mc.thePlayer,
-                                InventoryQolHudUnderlay.SOURCE_INVENTORY_HUD);
-                    } finally {
-                        GlStateManager.popMatrix();
+                        try {
+                            renderItem.renderItemOverlayIntoGUI(fr, itemStack, 0, 0, null);
+                        } catch (Throwable ignored) {
+                        } finally {
+                            GlStateManager.popMatrix();
+                        }
                     }
-                    HudGuiItemIcon.drawInventoryHudSlotWithResolution(mc, itemStack, slotTopLeftX, slotTopLeftY,
-                            scale, scaledResolution);
-                    GlStateManager.pushMatrix();
-                    GlStateManager.translate(slotTopLeftX, slotTopLeftY, 0.0f);
-                    GlStateManager.scale(scale, scale, 1.0f);
-                    try {
-                        Minecraft.getMinecraft().getRenderItem().renderItemOverlayIntoGUI(
-                                Minecraft.getMinecraft().fontRendererObj, itemStack, 0, 0, null);
-                    } catch (Throwable ignored) {
-                    }
-                    GlStateManager.popMatrix();
                 }
             }
         }
 
-        if (!onFriendSettingsGui || drawingOnSettingsGui) {
-            renderTeammateShareInvHud(mc);
+        if (mayDrawTeammate) {
+            renderTeammateShareInvHud(mc, scaledResolution);
         }
     }
 
@@ -463,10 +517,12 @@ public class InventoryHUD {
     }
 
     private static void renderTeammateShareInvHud(Minecraft mc) {
-        FriendInventoryHUD.loadSettings();
+        renderTeammateShareInvHud(mc, null);
+    }
+
+    private static void renderTeammateShareInvHud(Minecraft mc, ScaledResolution scaledResolution) {
         boolean preview = mc.currentScreen instanceof FriendInventoryHUDGUI
                 || mc.currentScreen instanceof me.napim.gomod.gui.GomodHudEditorGUI;
-        HudGlState.restoreForOverlayText();
         boolean live = ShareInvManager.isSessionActive() && ShareInvManager.getPeerName() != null;
         if (!preview && !live) {
             return;
@@ -483,6 +539,10 @@ public class InventoryHUD {
                 return;
             }
         }
+        if (scaledResolution == null) {
+            scaledResolution = new ScaledResolution(mc);
+        }
+        HudGlState.restoreForOverlayText();
         float tScale = FriendInventoryHUD.getScale();
         int peerX = FriendInventoryHUD.getCustomX();
         int peerY = FriendInventoryHUD.getCustomY();
@@ -492,10 +552,21 @@ public class InventoryHUD {
         int gap = Math.max(2, (int) (2.0f * tScale));
         int mainGridW = (int) (9.0f * textureSlotSize);
 
-        String peerNamePlain = preview ? FRIEND_HUD_PREVIEW_NAME : ShareInvManager.getPeerHudName();
-        EntityPlayer peerEntity = preview ? null : findTeammatePeerInWorld(mc, peerNamePlain);
+        String peerNamePlain;
+        EntityPlayer peerEntity;
+        ResourceLocation peerSkin;
+        if (preview) {
+            peerNamePlain = FRIEND_HUD_PREVIEW_NAME;
+            peerEntity = null;
+            peerSkin = resolvePeerSkinMinotarByUuid(mc, FRIEND_HUD_PREVIEW_UUID);
+        } else {
+            resolveTeammatePeerCached(mc, ShareInvManager.getPeerName());
+            peerNamePlain = cachedPeerDisplayName;
+            peerEntity = cachedPeerEntity;
+            peerSkin = cachedPeerSkin;
+        }
         int headSize = (int) Math.max(8.0f, Math.min(24.0f, 8.0f * tScale));
-        drawTeammatePlayerHead(mc, peerNamePlain, peerEntity, peerX, peerY, headSize, preview);
+        drawTeammatePlayerHeadSkin(mc, peerSkin, peerX, peerY, headSize);
         int nameY = peerY + (headSize - 8) / 2;
         if (!preview && ShareInvManager.shouldAnnotatePeerMcMenu()) {
             drawFriendHudText(mc, EnumChatFormatting.AQUA + peerNamePlain + EnumChatFormatting.GRAY
@@ -505,7 +576,8 @@ public class InventoryHUD {
         }
 
         int rowY = peerY + Math.max(headSize, 10) + gap;
-        rowY = drawTeammateHudStatsAndDirection(mc, peerX, rowY, tScale, preview, peerEntity, mainGridW);
+        rowY = drawTeammateHudStatsAndDirection(mc, peerX, rowY, tScale, preview, peerEntity, mainGridW,
+                scaledResolution);
 
         ItemStack[] remote = ShareInvManager.getRemoteSlots();
         // HUD editor / preview on main menu: don't fill slots from the last in-world ShareInv snapshot.
@@ -514,42 +586,148 @@ public class InventoryHUD {
         }
         int armorTotalW = (int) (4.0f * textureSlotSize);
         int armorX = peerX + (mainGridW - armorTotalW) / 2;
-        for (int i = 0; i < 4; i++) {
-            int slot = 39 - i;
-            float sx = armorX + (float) i * textureSlotSize;
-            drawTeammateSlotBackground(mc, sx, (float) rowY, textureSlotSize, bgOpacity, bgRgb);
-            drawTeammateItemStack(mc, sx + 1.0f, (float) rowY + 1.0f, remoteStackAt(remote, slot), tScale, remote, slot);
-        }
-        rowY += (int) textureSlotSize + gap;
-
-        int invBgW = (int) (9.0f * textureSlotSize);
+        int armorY = rowY;
+        int armorSlotDim = (int) textureSlotSize;
+        int invY = armorY + armorSlotDim + gap;
+        int invBgW = mainGridW;
         int invBgH = (int) (3.0f * textureSlotSize);
-        drawTeammateTexturedRect(mc, peerX, rowY, 7, 83, 162, 54, invBgW, invBgH, bgOpacity, bgRgb);
-        for (int row = 0; row < 3; row++) {
+        int hotbarTop = invY + invBgH + gap;
+        int hotbarDrawH = (int) Math.ceil(22.0f * tScale);
+        float slotYOffset = (float) hotbarTop + 1.0f + FRIEND_HOTBAR_ITEM_DY * tScale;
+
+        // Pass 1: all slot/panel backgrounds with a single inventory.png texture bind.
+        if (HudEditorBackgroundMask.isActive() && bgOpacity > 0) {
+            for (int i = 0; i < 4; i++) {
+                int sx = (int) (armorX + (float) i * textureSlotSize);
+                HudEditorBackgroundMask.reserveRect(sx, armorY, sx + armorSlotDim, armorY + armorSlotDim);
+            }
+            HudEditorBackgroundMask.reserveRect(peerX, invY, peerX + invBgW, invY + invBgH);
+            HudEditorBackgroundMask.reserveRect(peerX, hotbarTop, peerX + invBgW, hotbarTop + hotbarDrawH);
+        }
+        GlStateManager.enableBlend();
+        GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+        GlStateManager.color(1.0f, 1.0f, 1.0f, (float) bgOpacity / 255.0f);
+        try {
+            mc.getTextureManager().bindTexture(InventoryHUD.getInventoryTexture());
+            for (int i = 0; i < 4; i++) {
+                int sx = (int) (armorX + (float) i * textureSlotSize);
+                Gui.drawScaledCustomSizeModalRect(sx, armorY, 7.0f, 83.0f, 18, 18,
+                        armorSlotDim, armorSlotDim, 256.0f, 256.0f);
+            }
+            Gui.drawScaledCustomSizeModalRect(peerX, invY, 7.0f, 83.0f, 162, 54,
+                    invBgW, invBgH, 256.0f, 256.0f);
+            // Full vanilla hotbar strip is 22px tall in inventory.png (v=140); drawing at 18px cropped the frame.
+            Gui.drawScaledCustomSizeModalRect(peerX, hotbarTop, 7.0f, 140.0f, 162, 22,
+                    invBgW, hotbarDrawH, 256.0f, 256.0f);
+        } catch (Exception e) {
+            try {
+                int c = bgOpacity << 24 | (bgRgb & 0xFFFFFF);
+                for (int i = 0; i < 4; i++) {
+                    int sx = (int) (armorX + (float) i * textureSlotSize);
+                    Gui.drawRect(sx, armorY, sx + armorSlotDim, armorY + armorSlotDim, c);
+                }
+                Gui.drawRect(peerX, invY, peerX + invBgW, invY + invBgH, c);
+                Gui.drawRect(peerX, hotbarTop, peerX + invBgW, hotbarTop + hotbarDrawH, c);
+            } catch (Exception ignored) {}
+        }
+        GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
+
+        if (remote != null) {
+            // Pass 2: cached remote UselessItemOverlay underlays in a single GL underlay scope.
+            int[] uselessLevels = UselessItemOverlay.isEnabled()
+                    ? UselessItemOverlay.getCachedRemoteSlotLevels(remote, mc) : null;
+            if (uselessLevels != null) {
+                HudGlState.restoreForInventoryUnderlay();
+                try {
+                    for (int i = 0; i < 4; i++) {
+                        int slot = 39 - i;
+                        ItemStack st = remoteStackAt(remote, slot);
+                        int lvl = slot < uselessLevels.length ? uselessLevels[slot] : 0;
+                        if (st == null || lvl == 0) continue;
+                        drawRemoteSlotUnderlay(armorX + (float) i * textureSlotSize + 1.0f,
+                                (float) armorY + 1.0f, tScale, lvl);
+                    }
+                    for (int row = 0; row < 3; row++) {
+                        for (int col = 0; col < 9; col++) {
+                            int slot = row * 9 + col + 9;
+                            ItemStack st = remoteStackAt(remote, slot);
+                            int lvl = slot < uselessLevels.length ? uselessLevels[slot] : 0;
+                            if (st == null || lvl == 0) continue;
+                            drawRemoteSlotUnderlay((float) peerX + (float) col * textureSlotSize + 1.0f,
+                                    (float) invY + (float) row * textureSlotSize + 1.0f, tScale, lvl);
+                        }
+                    }
+                    for (int col = 0; col < 9; col++) {
+                        ItemStack st = remoteStackAt(remote, col);
+                        int lvl = col < uselessLevels.length ? uselessLevels[col] : 0;
+                        if (st == null || lvl == 0) continue;
+                        drawRemoteSlotUnderlay((float) peerX + (float) col * textureSlotSize + 1.0f,
+                                slotYOffset, tScale, lvl);
+                    }
+                } finally {
+                    HudGlState.restoreAfterInventoryUnderlay();
+                }
+            }
+
+            // Pass 3: all remote item icons in a single lighting batch.
+            HudGuiItemIcon.beginInventoryHudItemBatch(mc);
+            try {
+                for (int i = 0; i < 4; i++) {
+                    ItemStack st = remoteStackAt(remote, 39 - i);
+                    if (st == null) continue;
+                    HudGuiItemIcon.drawInventoryHudSlotInBatch(mc, st,
+                            armorX + (float) i * textureSlotSize + 1.0f,
+                            (float) armorY + 1.0f, tScale, scaledResolution);
+                }
+                for (int row = 0; row < 3; row++) {
+                    for (int col = 0; col < 9; col++) {
+                        ItemStack st = remoteStackAt(remote, row * 9 + col + 9);
+                        if (st == null) continue;
+                        HudGuiItemIcon.drawInventoryHudSlotInBatch(mc, st,
+                                (float) peerX + (float) col * textureSlotSize + 1.0f,
+                                (float) invY + (float) row * textureSlotSize + 1.0f, tScale, scaledResolution);
+                    }
+                }
+                for (int col = 0; col < 9; col++) {
+                    ItemStack st = remoteStackAt(remote, col);
+                    if (st == null) continue;
+                    HudGuiItemIcon.drawInventoryHudSlotInBatch(mc, st,
+                            (float) peerX + (float) col * textureSlotSize + 1.0f,
+                            slotYOffset, tScale, scaledResolution);
+                }
+            } finally {
+                HudGuiItemIcon.endInventoryHudItemBatch(mc);
+            }
+
+            // Pass 4: stack counts / durability bars only for items that need them.
+            RenderItem renderItem = mc.getRenderItem();
+            FontRenderer fr = mc.fontRendererObj;
+            for (int i = 0; i < 4; i++) {
+                ItemStack st = remoteStackAt(remote, 39 - i);
+                if (st == null || (st.stackSize == 1 && !st.isItemDamaged())) continue;
+                drawRemoteSlotOverlayText(renderItem, fr, st,
+                        armorX + (float) i * textureSlotSize + 1.0f, (float) armorY + 1.0f, tScale);
+            }
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 9; col++) {
+                    ItemStack st = remoteStackAt(remote, row * 9 + col + 9);
+                    if (st == null || (st.stackSize == 1 && !st.isItemDamaged())) continue;
+                    drawRemoteSlotOverlayText(renderItem, fr, st,
+                            (float) peerX + (float) col * textureSlotSize + 1.0f,
+                            (float) invY + (float) row * textureSlotSize + 1.0f, tScale);
+                }
+            }
             for (int col = 0; col < 9; col++) {
-                int inventorySlot = row * 9 + col + 9;
-                float slotTopLeftX = (float) peerX + (float) col * textureSlotSize + 1.0f;
-                float slotTopLeftY = (float) rowY + (float) row * textureSlotSize + 1.0f;
-                drawTeammateItemStack(mc, slotTopLeftX, slotTopLeftY, remoteStackAt(remote, inventorySlot), tScale, remote,
-                        inventorySlot);
+                ItemStack st = remoteStackAt(remote, col);
+                if (st == null || (st.stackSize == 1 && !st.isItemDamaged())) continue;
+                drawRemoteSlotOverlayText(renderItem, fr, st,
+                        (float) peerX + (float) col * textureSlotSize + 1.0f, slotYOffset, tScale);
             }
         }
-        rowY += invBgH + gap;
 
-        // Full vanilla hotbar strip is 22px tall in inventory.png (v=140); drawing at 18px cropped the frame.
-        int hotbarTop = rowY;
-        int hotbarTexV = 140;
-        int hotbarTexH = 22;
-        int hotbarDrawH = (int) Math.ceil(22.0f * tScale);
-        drawTeammateTexturedRect(mc, peerX, hotbarTop, 7, hotbarTexV, 162, hotbarTexH, invBgW, hotbarDrawH, bgOpacity, bgRgb);
         int sel = preview ? 0 : ShareInvManager.getRemoteSelectedHotbarSlot();
         if (sel < 0 || sel > 8) {
             sel = 0;
-        }
-        float slotYOffset = (float) hotbarTop + 1.0f + FRIEND_HOTBAR_ITEM_DY * tScale;
-        for (int col = 0; col < 9; col++) {
-            float slotTopLeftX = (float) peerX + (float) col * textureSlotSize + 1.0f;
-            drawTeammateItemStack(mc, slotTopLeftX, slotYOffset, remoteStackAt(remote, col), tScale, remote, col);
         }
         if (FriendInventoryHUD.isShowHeldHighlight()) {
             float hx = (float) peerX + (float) sel * textureSlotSize;
@@ -568,17 +746,15 @@ public class InventoryHUD {
             Gui.drawRect(ox, oy2 - t, ox2, oy2, br);
             Gui.drawRect(ox, oy + t, ox + t, oy2 - t, br);
             Gui.drawRect(ox2 - t, oy + t, ox2, oy2 - t, br);
-            GlStateManager.disableBlend();
         }
         HudGlState.restoreForOverlayText();
 
         // Same rule as {@link PlayerTarget}: item tooltips only with a GUI open so gameplay is unaffected.
         if (mc.currentScreen != null && mc.thePlayer != null) {
-            ScaledResolution sr = new ScaledResolution(mc);
             int dw = Math.max(1, mc.displayWidth);
             int dh = Math.max(1, mc.displayHeight);
-            int mx = Mouse.getX() * sr.getScaledWidth() / dw;
-            int my = sr.getScaledHeight() - Mouse.getY() * sr.getScaledHeight() / dh - 1;
+            int mx = Mouse.getX() * scaledResolution.getScaledWidth() / dw;
+            int my = scaledResolution.getScaledHeight() - Mouse.getY() * scaledResolution.getScaledHeight() / dh - 1;
             ItemStack hovered = locateTeammateShareInvHoveredStack(mc, mx, my, peerX, peerY, tScale, preview, peerEntity,
                     remote);
             if (hovered != null) {
@@ -587,6 +763,96 @@ public class InventoryHUD {
                 shareInvTooltipMouseY = my;
             }
         }
+    }
+
+    private static void drawRemoteSlotUnderlay(float x, float y, float tScale, int level) {
+        GlStateManager.pushMatrix();
+        GlStateManager.translate(x, y, 0.0f);
+        GlStateManager.scale(tScale, tScale, 1.0f);
+        try {
+            UselessItemOverlay.drawSlotOverlayInCurrentContext(0, 0, level);
+        } finally {
+            GlStateManager.popMatrix();
+        }
+    }
+
+    private static void drawRemoteSlotOverlayText(RenderItem renderItem, FontRenderer fr, ItemStack st,
+            float x, float y, float tScale) {
+        GlStateManager.pushMatrix();
+        GlStateManager.translate(x, y, 0.0f);
+        GlStateManager.scale(tScale, tScale, 1.0f);
+        try {
+            renderItem.renderItemOverlayIntoGUI(fr, st, 0, 0, null);
+        } catch (Throwable ignored) {
+        } finally {
+            GlStateManager.popMatrix();
+        }
+    }
+
+    private static void resolveTeammatePeerCached(Minecraft mc, String rawPeerName) {
+        int worldId = mc.theWorld == null ? 0 : System.identityHashCode(mc.theWorld);
+        long worldTime = mc.theWorld == null ? Long.MIN_VALUE : mc.theWorld.getTotalWorldTime();
+        Object netHandler = mc.getNetHandler();
+        boolean nameSame = rawPeerName == null ? cachedPeerRawName == null : rawPeerName.equals(cachedPeerRawName);
+        if (nameSame && worldId == cachedPeerWorldId && worldTime == cachedPeerWorldTime
+                && netHandler == cachedPeerNetHandler
+                && (cachedPeerEntity == null || !cachedPeerEntity.isDead)) {
+            return;
+        }
+        String displayName = rawPeerName != null ? rawPeerName : "";
+        EntityPlayer foundEntity = null;
+        ResourceLocation foundSkin = null;
+        try {
+            if (rawPeerName != null && !rawPeerName.isEmpty()) {
+                if (mc.theWorld != null && mc.thePlayer != null) {
+                    for (EntityPlayer p : mc.theWorld.playerEntities) {
+                        if (p != mc.thePlayer && p != null && rawPeerName.equalsIgnoreCase(p.getName())) {
+                            foundEntity = p;
+                            displayName = p.getName();
+                            break;
+                        }
+                    }
+                }
+                if (mc.getNetHandler() != null) {
+                    if (foundEntity != null) {
+                        NetworkPlayerInfo byUuid = mc.getNetHandler().getPlayerInfo(foundEntity.getUniqueID());
+                        if (byUuid != null && byUuid.getLocationSkin() != null) {
+                            foundSkin = byUuid.getLocationSkin();
+                        }
+                    }
+                    if (foundSkin == null || foundEntity == null) {
+                        for (NetworkPlayerInfo info : mc.getNetHandler().getPlayerInfoMap()) {
+                            if (info != null && info.getGameProfile() != null
+                                    && rawPeerName.equalsIgnoreCase(info.getGameProfile().getName())) {
+                                if (foundEntity == null) {
+                                    displayName = info.getGameProfile().getName();
+                                }
+                                if (foundSkin == null && info.getLocationSkin() != null) {
+                                    foundSkin = info.getLocationSkin();
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (foundSkin == null) {
+                    foundSkin = resolvePeerSkinMinotar(mc, displayName);
+                }
+            } else {
+                foundSkin = DefaultPlayerSkin.getDefaultSkinLegacy();
+            }
+        } catch (Throwable ignored) {
+            if (foundSkin == null) {
+                foundSkin = DefaultPlayerSkin.getDefaultSkinLegacy();
+            }
+        }
+        cachedPeerRawName = rawPeerName;
+        cachedPeerWorldId = worldId;
+        cachedPeerWorldTime = worldTime;
+        cachedPeerNetHandler = netHandler;
+        cachedPeerDisplayName = displayName;
+        cachedPeerEntity = foundEntity;
+        cachedPeerSkin = foundSkin;
     }
 
     /**
@@ -813,7 +1079,15 @@ public class InventoryHUD {
             boolean preview) {
         ResourceLocation skin = preview ? resolvePeerSkinMinotarByUuid(mc, FRIEND_HUD_PREVIEW_UUID)
                 : resolveTeammateSkin(mc, playerName, peer);
+        drawTeammatePlayerHeadSkin(mc, skin, x, y, size);
+    }
+
+    private static void drawTeammatePlayerHeadSkin(Minecraft mc, ResourceLocation skin, int x, int y, int size) {
+        if (skin == null) {
+            skin = DefaultPlayerSkin.getDefaultSkinLegacy();
+        }
         GlStateManager.enableBlend();
+        GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
         GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
         mc.getTextureManager().bindTexture(skin);
         if (isShareInvMinotarSkinRl(skin)) {
@@ -823,16 +1097,22 @@ public class InventoryHUD {
             Gui.drawScaledCustomSizeModalRect(x, y, 8.0f, 8.0f, 8, 8, size, size, 64.0f, 64.0f);
             Gui.drawScaledCustomSizeModalRect(x, y, 40.0f, 8.0f, 8, 8, size, size, 64.0f, 64.0f);
         }
-        GlStateManager.disableBlend();
     }
 
     /** XP level like vanilla hotbar: green digit(s) with black outline; gray percent suffix with drop shadow. */
-    private static void drawTeammateXpLevelLine(Minecraft mc, int x, int y, int level, int pct) {
-        String num = Integer.toString(level);
-        net.minecraft.client.gui.FontRenderer fr = mc.fontRendererObj;
-        drawStringBlackOutline(fr, num, x, y, 0x80FF20);
-        HudModuleTextDraw.draw(fr, EnumChatFormatting.GRAY + " [" + pct + "%]", x + fr.getStringWidth(num), y, 0xFFFFFF,
+    private static int drawTeammateXpLevelLineCached(FontRenderer fr, int x, int y, int level, int pct) {
+        if (cachedXpFr != fr || cachedXpLevel != level || cachedXpPct != pct) {
+            cachedXpFr = fr;
+            cachedXpLevel = level;
+            cachedXpPct = pct;
+            cachedXpLevelStr = Integer.toString(level);
+            cachedXpSuffixStr = EnumChatFormatting.GRAY + " [" + pct + "%]";
+            cachedXpTotalWidth = fr.getStringWidth(cachedXpLevelStr) + fr.getStringWidth(cachedXpSuffixStr);
+        }
+        drawStringBlackOutline(fr, cachedXpLevelStr, x, y, 0x80FF20);
+        HudModuleTextDraw.draw(fr, cachedXpSuffixStr, x + fr.getStringWidth(cachedXpLevelStr), y, 0xFFFFFF,
                 FriendInventoryHUD.isTextShadow());
+        return cachedXpTotalWidth;
     }
 
     private static void drawStringBlackOutline(net.minecraft.client.gui.FontRenderer fr, String text, int x, int y, int rgb) {
@@ -853,9 +1133,9 @@ public class InventoryHUD {
      * stat lines when both are shown.
      */
     private static int drawTeammateHudStatsAndDirection(Minecraft mc, int peerX, int startY, float tScale,
-            boolean preview, EntityPlayer peer, int hudBlockWidth) {
+            boolean preview, EntityPlayer peer, int hudBlockWidth, ScaledResolution scaledResolution) {
         int rowGap = Math.max(2, (int) (2.0f * tScale));
-        net.minecraft.client.gui.FontRenderer fr = mc.fontRendererObj;
+        FontRenderer fr = mc.fontRendererObj;
         int fh = fr.FONT_HEIGHT;
         int y = startY;
         int statColW = 0;
@@ -869,9 +1149,17 @@ public class InventoryHUD {
 
         if (showHp) {
             healthY = y;
-            String hpLine = PlayerTarget.formatHealthForTeammateHud(h, hMax);
-            HudModuleTextDraw.draw(fr, hpLine, peerX, healthY, 0xFFFFFF, FriendInventoryHUD.isTextShadow());
-            statColW = Math.max(statColW, fr.getStringWidth(hpLine));
+            int hBits = Float.floatToIntBits(h);
+            int hMaxBits = Float.floatToIntBits(hMax);
+            if (cachedHpFr != fr || cachedHpBits != hBits || cachedHpMaxBits != hMaxBits) {
+                cachedHpFr = fr;
+                cachedHpBits = hBits;
+                cachedHpMaxBits = hMaxBits;
+                cachedHpText = PlayerTarget.formatHealthForTeammateHud(h, hMax);
+                cachedHpWidth = fr.getStringWidth(cachedHpText);
+            }
+            HudModuleTextDraw.draw(fr, cachedHpText, peerX, healthY, 0xFFFFFF, FriendInventoryHUD.isTextShadow());
+            statColW = Math.max(statColW, cachedHpWidth);
             y += fh + rowGap;
         }
         if (showXp) {
@@ -884,8 +1172,8 @@ public class InventoryHUD {
                 pct = 100;
             }
             int xpLvl = preview ? 3 : ShareInvManager.getRemoteXpLevel();
-            drawTeammateXpLevelLine(mc, peerX, xpY, xpLvl, pct);
-            statColW = Math.max(statColW, measureTeammateXpLineWidth(fr, xpLvl, pct));
+            int xpWidth = drawTeammateXpLevelLineCached(fr, peerX, xpY, xpLvl, pct);
+            statColW = Math.max(statColW, xpWidth);
             y += fh + rowGap;
         }
 
@@ -936,24 +1224,61 @@ public class InventoryHUD {
         int cursorX = dirLeft + iconSize / 2;
         int cursorTopY = dirCenterY - iconSize / 2;
         PlayerTarget.renderShareInvDirectionCursor(mc, cursorX, cursorTopY, iconSize, angleDeg, sneaking);
+        // Cursor helper disables blend at exit; restore blend + color before drawing distance text.
+        GlStateManager.enableBlend();
+        GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+        GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
 
-        String distText = buildTeammateDirectionDistText(distance, verticalDist);
+        boolean vertical = FriendInventoryHUD.isDirectionVertical();
+        long distTenths = roundedTenths(distance);
+        long vertTenths = roundedTenths(Math.abs(verticalDist));
+        int arrowKind = directionArrowKind(verticalDist, vertical);
+        if (cachedDistFr != fr || cachedDistVertical != vertical || cachedDistTenths != distTenths
+                || cachedDistVertTenths != vertTenths || cachedDistArrowKind != arrowKind) {
+            cachedDistFr = fr;
+            cachedDistVertical = vertical;
+            cachedDistTenths = distTenths;
+            cachedDistVertTenths = vertTenths;
+            cachedDistArrowKind = arrowKind;
+            cachedDistText = formatTeammateDirectionDistText(distance, verticalDist, vertical);
+            cachedDistWidth = fr.getStringWidth(cachedDistText);
+        }
         int textX = dirLeft + iconSize + Math.max(3, (int) (4.0f * tScale));
         int textY = dirCenterY - fh / 2;
-        float textScale = resolveTeammateDirectionTextScale(mc, fr, distText, textX, peerX + hudBlockWidth);
-        drawScaledStringWithShadow(mc, distText, textX, textY, 0xAAAAFF, textScale);
+        float textScale = resolveTeammateDirectionTextScale(scaledResolution, cachedDistWidth, textX, peerX + hudBlockWidth);
+        drawScaledStringWithShadow(mc, cachedDistText, textX, textY, 0xAAAAFF, textScale);
 
         int dirBlockBottom = Math.max(cursorTopY + iconSize, (int) (textY + fh * textScale) + 2);
         return Math.max(blockBottom, dirBlockBottom + 2);
     }
 
-    private static int measureTeammateXpLineWidth(net.minecraft.client.gui.FontRenderer fr, int level, int pct) {
-        String num = Integer.toString(level);
-        return fr.getStringWidth(num) + fr.getStringWidth(" [" + pct + "%]");
+    private static long roundedTenths(double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            return 0L;
+        }
+        return Math.round(value * 10.0D);
     }
 
-    private static String buildTeammateDirectionDistText(double distance, double verticalDist) {
-        if (FriendInventoryHUD.isDirectionVertical()) {
+    private static int directionArrowKind(double verticalDist, boolean vertical) {
+        if (!vertical) {
+            return 0;
+        }
+        double absVerticalDist = Math.abs(verticalDist);
+        if (absVerticalDist < 0.5) {
+            return 1;
+        }
+        if (absVerticalDist >= 2.0) {
+            return verticalDist > 0 ? 2 : 3;
+        }
+        return verticalDist > 0 ? 4 : 5;
+    }
+
+    /** Formats teammate distance/vertical indicator identically to {@code %.1fm...} without {@code String.format}. */
+    public static String formatTeammateDirectionDistText(double distance, double verticalDist, boolean vertical) {
+        StringBuilder sb = new StringBuilder(24);
+        appendOneDecimal(sb, distance);
+        sb.append('m');
+        if (vertical) {
             double absVerticalDist = Math.abs(verticalDist);
             String arrowColor;
             if (absVerticalDist >= 2.0) {
@@ -967,17 +1292,28 @@ public class InventoryHUD {
             } else {
                 arrow = verticalDist > 0 ? "\u25B2" : "\u25BC";
             }
-            return String.format("%.1fm (%s%s" + EnumChatFormatting.RESET + " %.1f)", distance, arrowColor, arrow,
-                    absVerticalDist);
+            sb.append(" (").append(arrowColor).append(arrow).append(EnumChatFormatting.RESET).append(' ');
+            appendOneDecimal(sb, absVerticalDist);
+            sb.append(')');
         }
-        return String.format("%.1fm", distance);
+        return sb.toString();
+    }
+
+    private static void appendOneDecimal(StringBuilder sb, double value) {
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
+            sb.append("0.0");
+            return;
+        }
+        if (value < 0.0) {
+            sb.append('-');
+            value = -value;
+        }
+        long tenths = Math.round(value * 10.0D);
+        sb.append(tenths / 10L).append('.').append(tenths % 10L);
     }
 
     /** Shrink distance/coords text when it would extend past the HUD block or screen edge. */
-    private static float resolveTeammateDirectionTextScale(Minecraft mc, net.minecraft.client.gui.FontRenderer fr,
-            String text, int textX, int hudRightX) {
-        int textW = fr.getStringWidth(text);
-        ScaledResolution sr = new ScaledResolution(mc);
+    private static float resolveTeammateDirectionTextScale(ScaledResolution sr, int textW, int textX, int hudRightX) {
         int maxRight = Math.min(sr.getScaledWidth() - 2, hudRightX);
         int availTextW = maxRight - textX;
         if (textW <= availTextW || availTextW <= 0) {
@@ -1022,94 +1358,22 @@ public class InventoryHUD {
     }
 
     private static void drawFriendHudText(Minecraft mc, String text, int x, int y, int color) {
-        HudGlState.restoreForOverlayText();
         HudModuleTextDraw.draw(mc.fontRendererObj, text, x, y, color, FriendInventoryHUD.isTextShadow());
-        HudGlState.restoreForOverlayText();
     }
 
     private static void drawScaledStringWithShadow(Minecraft mc, String text, int x, int y, int color, float scale) {
         boolean shadow = FriendInventoryHUD.isTextShadow();
-        HudGlState.restoreForOverlayText();
         if (scale >= 0.999f) {
             HudModuleTextDraw.draw(mc.fontRendererObj, text, x, y, color, shadow);
-            HudGlState.restoreForOverlayText();
             return;
         }
         GlStateManager.pushMatrix();
         GlStateManager.translate(x, y, 0.0f);
         GlStateManager.scale(scale, scale, 1.0f);
-        HudModuleTextDraw.draw(mc.fontRendererObj, text, 0, 0, color, shadow);
-        GlStateManager.popMatrix();
-        HudGlState.restoreForOverlayText();
-    }
-
-    private static void drawTeammateSlotBackground(Minecraft mc, float x, float y, float textureSlotSize, int bgOpacity,
-            int bgRgb) {
-        int w = (int) textureSlotSize;
-        int h = (int) textureSlotSize;
-        if (HudEditorBackgroundMask.isActive() && bgOpacity > 0) {
-            HudEditorBackgroundMask.reserveRect((int) x, (int) y, (int) x + w, (int) y + h);
-        }
-        GlStateManager.enableBlend();
-        GlStateManager.color(1.0f, 1.0f, 1.0f, (float) bgOpacity / 255.0f);
         try {
-            mc.getTextureManager().bindTexture(InventoryHUD.getInventoryTexture());
-            Gui.drawScaledCustomSizeModalRect((int) x, (int) y, 7.0f, 83.0f, 18, 18, w, h, 256.0f, 256.0f);
-        } catch (Exception e) {
-            try {
-                int c = bgOpacity << 24 | (bgRgb & 0xFFFFFF);
-                Gui.drawRect((int) x, (int) y, (int) x + w, (int) y + h, c);
-            } catch (Exception ignored) {}
+            HudModuleTextDraw.draw(mc.fontRendererObj, text, 0, 0, color, shadow);
+        } finally {
+            GlStateManager.popMatrix();
         }
-        GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
-        GlStateManager.disableBlend();
-    }
-
-    private static void drawTeammateTexturedRect(Minecraft mc, int x, int y, int u, int v, int texW, int texH, int drawW,
-            int drawH, int bgOpacity, int bgRgb) {
-        if (HudEditorBackgroundMask.isActive() && bgOpacity > 0) {
-            HudEditorBackgroundMask.reserveRect(x, y, x + drawW, y + drawH);
-        }
-        GlStateManager.enableBlend();
-        GlStateManager.color(1.0f, 1.0f, 1.0f, (float) bgOpacity / 255.0f);
-        try {
-            mc.getTextureManager().bindTexture(InventoryHUD.getInventoryTexture());
-            Gui.drawScaledCustomSizeModalRect(x, y, (float) u, (float) v, texW, texH, drawW, drawH, 256.0f, 256.0f);
-        } catch (Exception e) {
-            try {
-                int c = bgOpacity << 24 | (bgRgb & 0xFFFFFF);
-                Gui.drawRect(x, y, x + drawW, y + drawH, c);
-            } catch (Exception ignored) {}
-        }
-        GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f);
-        GlStateManager.enableBlend();
-        GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
-    }
-
-    /**
-     * @param uselessRemote optional ShareInv snapshot; when non-null and {@code uselessSlotIndex >= 0}, useless overlay
-     *                      is drawn before the item icon (same as main grid: tint under the stack).
-     */
-    private static void drawTeammateItemStack(Minecraft mc, float slotTopLeftX, float slotTopLeftY, ItemStack itemStack,
-            float tScale, ItemStack[] uselessRemote, int uselessSlotIndex) {
-        if (itemStack == null) {
-            return;
-        }
-        GlStateManager.pushMatrix();
-        GlStateManager.translate(slotTopLeftX, slotTopLeftY, 0.0f);
-        GlStateManager.scale(tScale, tScale, 1.0f);
-        if (UselessItemOverlay.isEnabled() && uselessRemote != null && uselessSlotIndex >= 0) {
-            UselessItemOverlay.renderRemoteInventoryHudSlotOverlayInCurrentSlotContext(uselessRemote, uselessSlotIndex, mc);
-        }
-        GlStateManager.popMatrix();
-        HudGuiItemIcon.drawInventoryHudSlot(mc, itemStack, slotTopLeftX, slotTopLeftY, tScale);
-        GlStateManager.pushMatrix();
-        GlStateManager.translate(slotTopLeftX, slotTopLeftY, 0.0f);
-        GlStateManager.scale(tScale, tScale, 1.0f);
-        try {
-            mc.getRenderItem().renderItemOverlayIntoGUI(mc.fontRendererObj, itemStack, 0, 0, null);
-        } catch (Throwable ignored) {
-        }
-        GlStateManager.popMatrix();
     }
 }

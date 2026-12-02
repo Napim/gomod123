@@ -76,6 +76,115 @@ public final class GoStatsLeaderboardClient {
     });
     private static volatile KitFilterCatalog FILTER_CATALOG_CACHE = bundledFilterCatalog();
     private static final AtomicInteger SUGGESTION_REQUEST_ID = new AtomicInteger();
+    private static final AtomicInteger PAGE_REQUEST_ID = new AtomicInteger();
+    private static final int PAGE_CACHE_MAX_ENTRIES = 32;
+    static final long PAGE_CACHE_FRESH_MS = 30_000L;
+    static final long PAGE_CACHE_STALE_MAX_MS = 15L * 60L * 1000L;
+    private static final Object PAGE_CACHE_LOCK = new Object();
+    private static final LinkedHashMap<String, CachedPage> PAGE_CACHE =
+            new LinkedHashMap<String, CachedPage>(PAGE_CACHE_MAX_ENTRIES + 1, 0.75F, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, CachedPage> eldest) {
+                    return size() > PAGE_CACHE_MAX_ENTRIES;
+                }
+            };
+
+    private static final class CachedPage {
+        final Page page;
+        final String etag;
+        final long cachedAtMs;
+
+        CachedPage(Page page, String etag, long cachedAtMs) {
+            this.page = page;
+            this.etag = etag == null ? "" : etag.trim();
+            this.cachedAtMs = cachedAtMs;
+        }
+    }
+
+    public static final class CachedPageLookup {
+        public final Page page;
+        public final boolean fresh;
+        public final String etag;
+
+        CachedPageLookup(Page page, boolean fresh, String etag) {
+            this.page = page;
+            this.fresh = fresh;
+            this.etag = etag == null ? "" : etag;
+        }
+    }
+
+    /** Clears all cached leaderboard pages (e.g. after local player or batch refreshes). */
+    public static void invalidatePageCache() {
+        synchronized (PAGE_CACHE_LOCK) {
+            PAGE_CACHE.clear();
+        }
+    }
+
+    /** Ages all cached entries past the fresh window while keeping their ETags (package-private for tests). */
+    static void expireFreshWindowForTests() {
+        long staleTimestamp = System.currentTimeMillis() - PAGE_CACHE_FRESH_MS - 1000L;
+        synchronized (PAGE_CACHE_LOCK) {
+            for (Map.Entry<String, CachedPage> entry : PAGE_CACHE.entrySet()) {
+                CachedPage current = entry.getValue();
+                entry.setValue(new CachedPage(current.page, current.etag, staleTimestamp));
+            }
+        }
+    }
+
+    /** Skips any queued-but-not-yet-started interactive leaderboard page fetches. */
+    public static void cancelPendingPageRequests() {
+        PAGE_REQUEST_ID.incrementAndGet();
+    }
+
+    /** Looks up a cached leaderboard page for the exact query, or null if absent/expired. */
+    public static CachedPageLookup peekCachedPage(int offset, String scope, String metric,
+                                                  String kit, String search, int limit,
+                                                  KitFilters filters, String anchorName) {
+        try {
+            String key = buildPageUrlString(Math.max(0, offset), normalizeScope(scope),
+                    normalizeMetric(metric), safeText(kit, 64), safeText(search, 64),
+                    Math.max(1, Math.min(MAX_PAGE_SIZE, limit <= 0 ? DEFAULT_PAGE_SIZE : limit)),
+                    filters, anchorName == null ? "" : safeText(anchorName, 16));
+            return lookupCachedPage(key);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static CachedPageLookup lookupCachedPage(String key) {
+        long now = System.currentTimeMillis();
+        synchronized (PAGE_CACHE_LOCK) {
+            CachedPage entry = PAGE_CACHE.get(key);
+            if (entry == null) return null;
+            long ageMs = now - entry.cachedAtMs;
+            if (ageMs > PAGE_CACHE_STALE_MAX_MS) {
+                PAGE_CACHE.remove(key);
+                return null;
+            }
+            return new CachedPageLookup(entry.page, ageMs <= PAGE_CACHE_FRESH_MS, entry.etag);
+        }
+    }
+
+    private static CachedPage getRawCachedPage(String key) {
+        long now = System.currentTimeMillis();
+        synchronized (PAGE_CACHE_LOCK) {
+            CachedPage entry = PAGE_CACHE.get(key);
+            if (entry == null) return null;
+            if (now - entry.cachedAtMs > PAGE_CACHE_STALE_MAX_MS) {
+                PAGE_CACHE.remove(key);
+                return null;
+            }
+            return entry;
+        }
+    }
+
+    private static void putCachedPage(String key, Page page, String etag) {
+        if (key == null || key.isEmpty() || page == null) return;
+        Page storable = page.notModified ? page.withNotModified(false) : page;
+        synchronized (PAGE_CACHE_LOCK) {
+            PAGE_CACHE.put(key, new CachedPage(storable, etag, System.currentTimeMillis()));
+        }
+    }
 
     private GoStatsLeaderboardClient() {
     }
@@ -239,6 +348,22 @@ public final class GoStatsLeaderboardClient {
                                           final String kit, final String search, final int limit,
                                           final KitFilters filters, final long debugJobId,
                                           final Callback callback) {
+        fetchPageInternal(offset, scope, metric, kit, search, limit, filters, debugJobId, false, callback);
+    }
+
+    /** Revalidates or fetches a page; when forceRevalidate is false, fresh cached pages return immediately. */
+    public static void fetchPage(final int offset, final String scope, final String metric,
+                                 final String kit, final String search, final int limit,
+                                 final KitFilters filters, final boolean forceRevalidate,
+                                 final Callback callback) {
+        fetchPageInternal(offset, scope, metric, kit, search, limit, filters, -1L, forceRevalidate, callback);
+    }
+
+    private static void fetchPageInternal(final int offset, final String scope, final String metric,
+                                          final String kit, final String search, final int limit,
+                                          final KitFilters filters, final long debugJobId,
+                                          final boolean forceRevalidate,
+                                          final Callback callback) {
         if (callback == null) return;
         final int safeOffset = Math.max(0, offset);
         final int safeLimit = Math.max(1, Math.min(MAX_PAGE_SIZE,
@@ -247,12 +372,15 @@ public final class GoStatsLeaderboardClient {
         final String safeMetric = normalizeMetric(metric);
         final String safeKit = safeText(kit, 64);
         final String safeSearch = safeText(search, 64);
+        final boolean interactive = debugJobId < 0L;
+        final int requestId = interactive ? PAGE_REQUEST_ID.get() : -1;
         REQUESTS.execute(new Runnable() {
             @Override
             public void run() {
+                if (interactive && requestId != PAGE_REQUEST_ID.get()) return;
                 try {
                     Page page = readPage(safeOffset, safeScope, safeMetric, safeKit, safeSearch,
-                            safeLimit, filters, debugJobId);
+                            safeLimit, filters, "", debugJobId, interactive && !forceRevalidate);
                     callback.onComplete(page, null);
                 } catch (Exception error) {
                     callback.onComplete(null, safeMessage(error));
@@ -282,17 +410,21 @@ public final class GoStatsLeaderboardClient {
             fetchPage(0, safeScope, safeMetric, safeKit, safeSearch, safeLimit, filters, callback);
             return;
         }
+        final int requestId = PAGE_REQUEST_ID.get();
         REQUESTS.execute(new Runnable() {
             @Override
             public void run() {
+                if (requestId != PAGE_REQUEST_ID.get()) return;
                 try {
                     Page matchPage = readPage(0, safeScope, safeMetric, safeKit, safeSearch, 1, filters);
+                    if (requestId != PAGE_REQUEST_ID.get()) return;
                     if (matchPage.players.isEmpty()) {
                         callback.onComplete(matchPage, null);
                         return;
                     }
                     Player match = matchPage.players.get(0);
                     Page totals = readPage(0, safeScope, safeMetric, safeKit, "", 1, filters);
+                    if (requestId != PAGE_REQUEST_ID.get()) return;
                     int total = Math.max(0, totals.total);
                     int windowSize = Math.min(safeLimit, total);
                     int offset = Math.max(0, match.rank - 1 - windowSize / 2);
@@ -311,10 +443,17 @@ public final class GoStatsLeaderboardClient {
     public static void fetchPageAroundName(final String scope, final String metric,
                                            final String kit, final String username, final int limit,
                                            final KitFilters filters, final Callback callback) {
+        fetchPageAroundName(scope, metric, kit, username, limit, filters, false, callback);
+    }
+
+    public static void fetchPageAroundName(final String scope, final String metric,
+                                           final String kit, final String username, final int limit,
+                                           final KitFilters filters, final boolean forceRevalidate,
+                                           final Callback callback) {
         if (callback == null) return;
         final String safeName = safeText(username, 16);
         if (!safeName.matches("[A-Za-z0-9_]{2,16}")) {
-            fetchPage(0, scope, metric, kit, username, limit, filters, callback);
+            fetchPage(0, scope, metric, kit, username, limit, filters, forceRevalidate, callback);
             return;
         }
         final int safeLimit = Math.max(1, Math.min(MAX_PAGE_SIZE,
@@ -326,7 +465,7 @@ public final class GoStatsLeaderboardClient {
                 if (requestId != PLAYER_SEARCH_REQUEST_ID.get()) return;
                 try {
                     Page page = readPage(0, normalizeScope(scope), normalizeMetric(metric),
-                            safeText(kit, 64), "", safeLimit, filters, safeName, -1L);
+                            safeText(kit, 64), "", safeLimit, filters, safeName, -1L, !forceRevalidate);
                     if (requestId == PLAYER_SEARCH_REQUEST_ID.get()) callback.onComplete(page, null);
                 } catch (Exception error) {
                     if (requestId == PLAYER_SEARCH_REQUEST_ID.get()) {
@@ -486,8 +625,13 @@ public final class GoStatsLeaderboardClient {
                 JsonElement parsed = new JsonParser().parse(reader);
                 if (parsed == null || !parsed.isJsonObject())
                     throw new Exception("gostats123 returned invalid player data");
-                return parsePlayerDetail(parsed.getAsJsonObject(), normalizedUuid,
+                Player player = parsePlayerDetail(parsed.getAsJsonObject(), normalizedUuid,
                         normalizeScope(scope), normalizeMetric(metric), safeText(kit, 64), fallbackRank);
+                try {
+                    TeamSpamManager.syncFromGoStatsLeaderboardPlayers(Collections.singletonList(player));
+                } catch (Throwable ignored) {
+                }
+                return player;
             }
         } finally {
             connection.disconnect();
@@ -1027,6 +1171,24 @@ public final class GoStatsLeaderboardClient {
     private static Page readPage(int offset, String scope, String metric,
                                  String kit, String search, int limit, KitFilters filters,
                                  String anchorName, long debugJobId) throws Exception {
+        return readPage(offset, scope, metric, kit, search, limit, filters, anchorName, debugJobId, false);
+    }
+
+    private static Page readPage(int offset, String scope, String metric,
+                                 String kit, String search, int limit, KitFilters filters,
+                                 String anchorName, long debugJobId, boolean allowFreshCacheHit) throws Exception {
+        String urlString = buildPageUrlString(offset, scope, metric, kit, search, limit, filters, anchorName);
+        CachedPage existing = debugJobId < 0L ? getRawCachedPage(urlString) : null;
+        if (allowFreshCacheHit && existing != null
+                && System.currentTimeMillis() - existing.cachedAtMs <= PAGE_CACHE_FRESH_MS) {
+            return existing.page.withNotModified(true);
+        }
+        return readPageUrl(new URL(urlString), scope, metric, kit, debugJobId, existing, debugJobId < 0L);
+    }
+
+    private static String buildPageUrlString(int offset, String scope, String metric,
+                                             String kit, String search, int limit, KitFilters filters,
+                                             String anchorName) throws Exception {
         String base = System.getProperty("gomod123.gostatsUrl", DEFAULT_BASE_URL);
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
         StringBuilder query = new StringBuilder(base).append("/blitz/data?scope=")
@@ -1048,7 +1210,7 @@ public final class GoStatsLeaderboardClient {
             appendFilter(query, "ranks", filters.ranks);
             appendFilter(query, "level_kit", filters.levelKit);
         }
-        return readPageUrl(new URL(query.toString()), scope, metric, kit, debugJobId);
+        return query.toString();
     }
 
     private static Page readSuggestionsPage(String query, int limit) throws Exception {
@@ -1056,11 +1218,11 @@ public final class GoStatsLeaderboardClient {
         while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
         URL url = new URL(base + "/blitz/data/suggestions?query=" + encode(query)
                 + "&limit=" + Math.max(1, Math.min(25, limit)));
-        return readPageUrl(url, "overall", "kills", "", -1L);
+        return readPageUrl(url, "overall", "kills", "", -1L, null, false);
     }
 
     private static Page readPageUrl(URL url, String scope, String metric, String kit,
-                                    long debugJobId) throws Exception {
+                                    long debugJobId, CachedPage existing, boolean cacheResponse) throws Exception {
         LeaderboardRefreshDebugCapture.HttpRequest debugRequest = debugJobId < 0L ? null
                 : LeaderboardRefreshDebugCapture.beginHttp(debugJobId, "gostats123", "GET", url.toString());
         HttpURLConnection connection = null;
@@ -1074,12 +1236,26 @@ public final class GoStatsLeaderboardClient {
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("User-Agent", "gomod123-leaderboard");
+            if (existing != null && !existing.etag.isEmpty()) {
+                connection.setRequestProperty("If-None-Match", existing.etag);
+            }
             int status = connection.getResponseCode();
             responseStatus = status;
+            if (status == HttpURLConnection.HTTP_NOT_MODIFIED && existing != null) {
+                String refreshedEtag = connection.getHeaderField("ETag");
+                if (refreshedEtag == null || refreshedEtag.trim().isEmpty()) {
+                    refreshedEtag = existing.etag;
+                }
+                if (cacheResponse) {
+                    putCachedPage(url.toString(), existing.page, refreshedEtag);
+                }
+                return existing.page.withNotModified(true);
+            }
             if (status != HttpURLConnection.HTTP_OK) {
                 String detail = readError(connection.getErrorStream());
                 throw new Exception(httpFailure("leaderboard", status, detail));
             }
+            String responseEtag = connection.getHeaderField("ETag");
             try (InputStream input = connection.getInputStream();
                  InputStreamReader inputReader = new InputStreamReader(input, StandardCharsets.UTF_8);
                  BufferedReader reader = new BufferedReader(inputReader)) {
@@ -1144,10 +1320,18 @@ public final class GoStatsLeaderboardClient {
                     player.levelXCount = number(stats, "level_x_count");
                     players.add(player);
                 }
+                try {
+                    TeamSpamManager.syncFromGoStatsLeaderboardPlayers(players);
+                } catch (Throwable ignored) {
+                }
                 String searchAnchorUuid = string(root, "search_anchor_uuid", "").trim();
-                return new Page((int) number(root, "offset"), (int) number(root, "total"),
+                Page page = new Page((int) number(root, "offset"), (int) number(root, "total"),
                         string(root, "generated_at", ""), players,
-                        searchAnchorUuid.isEmpty() ? null : searchAnchorUuid);
+                        searchAnchorUuid.isEmpty() ? null : searchAnchorUuid, false);
+                if (cacheResponse) {
+                    putCachedPage(url.toString(), page, responseEtag);
+                }
+                return page;
             }
         } catch (Exception failure) {
             requestFailure = failure;
@@ -1370,18 +1554,30 @@ public final class GoStatsLeaderboardClient {
         public final String generatedAt;
         public final List<Player> players;
         public final String searchAnchorUuid;
+        public final boolean notModified;
 
         private Page(int offset, int total, String generatedAt, List<Player> players) {
-            this(offset, total, generatedAt, players, null);
+            this(offset, total, generatedAt, players, null, false);
         }
 
         private Page(int offset, int total, String generatedAt, List<Player> players,
                      String searchAnchorUuid) {
+            this(offset, total, generatedAt, players, searchAnchorUuid, false);
+        }
+
+        private Page(int offset, int total, String generatedAt, List<Player> players,
+                     String searchAnchorUuid, boolean notModified) {
             this.offset = offset;
             this.total = total;
             this.generatedAt = generatedAt;
             this.players = Collections.unmodifiableList(new ArrayList<Player>(players));
             this.searchAnchorUuid = searchAnchorUuid;
+            this.notModified = notModified;
+        }
+
+        Page withNotModified(boolean flag) {
+            if (this.notModified == flag) return this;
+            return new Page(offset, total, generatedAt, players, searchAnchorUuid, flag);
         }
     }
 

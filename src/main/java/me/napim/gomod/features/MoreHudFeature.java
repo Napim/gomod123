@@ -26,6 +26,7 @@ import net.minecraft.potion.Potion;
 import net.minecraft.potion.PotionEffect;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.ResourceLocation;
+import net.minecraft.world.World;
 
 /**
  * Optional FPS / CPS / ping / effects / arrows stack, anchored from screen center.
@@ -65,6 +66,13 @@ public final class MoreHudFeature {
     static {
         Arrays.fill(POTION_COLOR_DEBUG_OVERRIDE, -1);
     }
+
+    private static final ItemStack ARROW_ICON_STACK = new ItemStack(Items.arrow, 1);
+    private static final List<PotionEffect> SCRATCH_POTION_DRAW_LIST = new ArrayList<PotionEffect>(8);
+    private static final int[] SCRATCH_PRECOMPOSED_BG_BOUNDS = new int[4];
+    private static World arrowCountCacheWorld;
+    private static long arrowCountCacheTick = Long.MIN_VALUE;
+    private static int arrowCountCacheValue = 0;
 
     private static final class KillEffectHudState {
         private final String effectCode;
@@ -408,7 +416,7 @@ public final class MoreHudFeature {
                 && coordsVisibleForDebug
                 && !coordsColorPicker
                 && !HudEditorModuleTransition.shouldHideWorldHud(MoreHudSettingsGUI.Panel.COORDS)) {
-            renderCoordsHudAtConfig(mc, fr, hudEditor);
+            renderCoordsHudAtConfig(mc, fr, sr, hudEditor);
         }
         if ((hudEditor || ConfigManager.isMoreHudArrowsEnabled())
                 && !HudEditorModuleTransition.shouldHideWorldHud(MoreHudSettingsGUI.Panel.ARROWS)) {
@@ -418,7 +426,7 @@ public final class MoreHudFeature {
             float scale = ConfigManager.getMoreHudArrowsScale();
             drawWithRowScale(cx, cy, scale, () -> drawArrowRow(mc, fr, cx, cy, n));
         }
-        MoreHudArmorStatusFeature.render(mc);
+        MoreHudArmorStatusFeature.render(mc, sr);
         if (flameState != null && !flameCompact && !includeFlamingArrowsInPotionsBlock(mc)
                 && !HudEditorModuleTransition.shouldHideWorldHud(MoreHudSettingsGUI.Panel.FLAME)) {
             int cx = sw / 2 + ConfigManager.getMoreHudFlameOffsetCenterX();
@@ -482,7 +490,7 @@ public final class MoreHudFeature {
         int height = measureSplitCenteredRowHeight(fr, module, shadow);
         HudOpacitySliderBoxInsets.TextBackgroundPad pad = HudOpacitySliderBoxInsets.splitCenteredTextRowPad(
                 module, shadow);
-        int[] bounds = new int[4];
+        int[] bounds = SCRATCH_PRECOMPOSED_BG_BOUNDS;
         centeredTextRowScreenBounds(centerX, centerY, width, height, scale, pad.up, bounds);
         HudEditorBackgroundMask.drawRect(bounds[0], bounds[1], bounds[0] + bounds[2], bounds[1] + bounds[3], pixel);
     }
@@ -756,10 +764,16 @@ public final class MoreHudFeature {
 
     /** Coords HUD at saved position (HUD editor, color picker, in-game). */
     public static void renderCoordsHudAtConfig(Minecraft mc, FontRenderer fr, boolean preview) {
+        renderCoordsHudAtConfig(mc, fr, null, preview);
+    }
+
+    public static void renderCoordsHudAtConfig(Minecraft mc, FontRenderer fr, ScaledResolution sr, boolean preview) {
         if (mc == null || fr == null) {
             return;
         }
-        ScaledResolution sr = new ScaledResolution(mc);
+        if (sr == null) {
+            sr = new ScaledResolution(mc);
+        }
         int leftX = sr.getScaledWidth() / 2 + ConfigManager.getMoreHudCoordsOffsetCenterX();
         int topY = ConfigManager.getMoreHudCoordsPosY();
         renderCoordsHudAtPivot(mc, fr, leftX, topY, preview);
@@ -1108,7 +1122,13 @@ public final class MoreHudFeature {
         return PotionHudTextCache.name(p, eff.getAmplifier(), hudEditorPreview).plain;
     }
 
-    private static String formatDecimalEffectTimerPlain(double seconds) {
+    static String formatDecimalEffectTimerPlain(double seconds) {
+        if (seconds >= 0.0D && seconds < 1.0e9D) {
+            long tenths = Math.round(seconds * 10.0D);
+            StringBuilder sb = new StringBuilder(8);
+            sb.append(tenths / 10L).append('.').append(tenths % 10L);
+            return sb.toString();
+        }
         return String.format(Locale.US, "%.1f", seconds);
     }
 
@@ -2262,7 +2282,7 @@ public final class MoreHudFeature {
     private static int drawSplitCenteredRow(Minecraft mc, FontRenderer fr, int centerX, int y, String prefix,
             String value, int bgPixel, int prefixRgb, int valueRgb, boolean shadow,
             HudOpacitySliderBoxInsets.Module insetPadModule) {
-        int fullW = fr.getStringWidth(prefix + value);
+        int fullW = prefix.isEmpty() ? fr.getStringWidth(value) : fr.getStringWidth(prefix + value);
         int x = centerX - fullW / 2;
         if (bgPixel != 0) {
             HudOpacitySliderBoxInsets.TextBackgroundPad pad = HudOpacitySliderBoxInsets.splitCenteredTextRowPad(
@@ -2816,7 +2836,8 @@ public final class MoreHudFeature {
         if (hudEditorPreview) {
             return HUD_EDITOR_PREVIEW_POTIONS;
         }
-        List<PotionEffect> out = new ArrayList<>();
+        List<PotionEffect> out = SCRATCH_POTION_DRAW_LIST;
+        out.clear();
         if (mc == null || mc.thePlayer == null) {
             return out;
         }
@@ -3037,7 +3058,7 @@ public final class MoreHudFeature {
         if (bg > 0) {
             HudEditorBackgroundMask.drawRect(left - 2, y - 2, left + slot + 2, y + slot + 2, MoreHudBackgroundColors.arrowsPixel(bg));
         }
-        ItemStack stack = new ItemStack(Items.arrow, Math.max(0, count));
+        ItemStack stack = ARROW_ICON_STACK;
         GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
         GlStateManager.enableRescaleNormal();
         RenderHelper.enableGUIStandardItemLighting();
@@ -3091,14 +3112,24 @@ public final class MoreHudFeature {
     }
 
     private static int countArrows(Minecraft mc) {
-        if (mc.thePlayer == null || mc.thePlayer.inventory == null) {
+        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) {
             return 0;
+        }
+        World world = mc.theWorld;
+        long tick = world != null ? world.getTotalWorldTime() : Long.MIN_VALUE;
+        if (world != null && world == arrowCountCacheWorld && tick == arrowCountCacheTick) {
+            return arrowCountCacheValue;
         }
         int c = 0;
         for (ItemStack st : mc.thePlayer.inventory.mainInventory) {
             if (st != null && st.getItem() == Items.arrow) {
                 c += st.stackSize;
             }
+        }
+        if (world != null) {
+            arrowCountCacheWorld = world;
+            arrowCountCacheTick = tick;
+            arrowCountCacheValue = c;
         }
         return c;
     }

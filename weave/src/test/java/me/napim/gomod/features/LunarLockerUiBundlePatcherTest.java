@@ -16,6 +16,42 @@ import static org.junit.Assert.assertTrue;
 public class LunarLockerUiBundlePatcherTest {
 
     @Test
+    public void repairsTheCachedLockerWhenLunarMovesTheSliderToIndex() throws Exception {
+        org.junit.rules.TemporaryFolder temp = new org.junit.rules.TemporaryFolder();
+        temp.create();
+        String oldHome = System.getProperty("user.home");
+        try {
+            Path home = temp.getRoot().toPath();
+            Path dir = Files.createDirectories(home.resolve(".lunarclient/ui/test/static"));
+            Path index = dir.resolve("index.js");
+            Files.write(index, ("const K1=R1.forwardRef((p,q)=>{const a=h.useRef(null),o=h.useRef(null),"
+                    + "fmt=h.useRef(v=>v.toFixed(2)),drag=h.useRef(!1),toStr=n=>n.toFixed(2);"
+                    + "return x.jsx(\"div\",{})});export{K1 as aw};").getBytes(StandardCharsets.UTF_8));
+            Files.write(dir.resolve("color-picker-option.js"),
+                    "const picker=1;export{picker as C};".getBytes(StandardCharsets.UTF_8));
+            Path locker = dir.resolve("index5.js");
+            String staleImport = "import{R as GomodLockerSlider}from\"./color-picker-option.js\";";
+            String source = "import{a}from\"./index.js\";" + staleImport
+                    + "const route={title:\"Cosmetic Settings\",text:\"This cosmetic does not have any settings.\"};"
+                    + "export{GomodLockerSlider};";
+            Files.write(locker, source.getBytes(StandardCharsets.UTF_8));
+            System.setProperty("user.home", home.toString());
+
+            LunarLockerUiBundlePatcher.patchSupportedBundles();
+            String patchedLocker = readUtf8(locker);
+            assertEquals(source.replace(staleImport, "import{aw as GomodLockerSlider}from\"./index.js\";"),
+                    patchedLocker);
+            assertTrue(readUtf8(index).contains("toStr=n=>p.format?p.format(n):n.toFixed(2)"));
+
+            LunarLockerUiBundlePatcher.patchSupportedBundles();
+            assertEquals(patchedLocker, readUtf8(locker));
+        } finally {
+            System.setProperty("user.home", oldHome);
+            temp.delete();
+        }
+    }
+
+    @Test
     public void patchesSyntheticChunkedLockerFilesIdempotentlyWithDifferentMinifiedNames() throws Exception {
         String fragment = readChunkedFragment();
         String extrasFragment = readChunkedExtrasFragment();
@@ -70,7 +106,6 @@ public class LunarLockerUiBundlePatcherTest {
                 + "k.jsx(\"span\",{children:\"This cosmetic does not have any settings.\"}):opts},\"COSMETIC_SETTINGS\")};"
                 + "export{Screen as LockerView};";
         String patchedAppearance = LunarLockerUiBundlePatcher.transformChunkedCosmeticAppearanceIndex5(index5, fragment);
-        assertTrue(patchedAppearance.contains("import{R as GomodLockerSlider}from\"./color-picker-option.js\";"));
         assertTrue(patchedAppearance.contains("GomodCosmeticAppearanceSettings=GomodCosmeticAppearanceCreate(ReactMod,k,Btn,GomodLockerSlider)"));
         assertTrue(patchedAppearance.contains("title:\"Appearance\",children:k.jsx(GomodCosmeticAppearanceSettings,{cosmeticId:cm.id,cosmeticName:cm.name,cosmeticType:cm.type,fitId:fit&&fit.id})"));
         assertTrue(patchedAppearance.contains("opts.length>0&&k.jsx(Sec,{title:\"Cosmetic Settings\",children:"));

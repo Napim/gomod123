@@ -25,6 +25,33 @@ public class ChestEditCommand extends Command {
         }
         String a = args[0].trim().toLowerCase();
         switch (a) {
+            case "edit":
+            case "load": {
+                if (args.length < 2) {
+                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
+                            + "Usage: /ce edit <path> [map_key]");
+                    return;
+                }
+                String pathToEdit = args[1].trim();
+                String explicitMap = args.length >= 3 ? args[2].trim() : null;
+                if (explicitMap != null && explicitMap.isEmpty()) {
+                    explicitMap = null;
+                }
+                String err = ChestRouteManager.startEditingSavedPath(explicitMap, pathToEdit);
+                if (err != null) {
+                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED + err);
+                } else {
+                    String resolvedKey = ChestRouteManager.getEditingSourceMapKey();
+                    String resolvedPath = ChestRouteManager.getEditingSourcePathName();
+                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Editing route \""
+                            + EnumChatFormatting.WHITE + resolvedPath + EnumChatFormatting.GREEN + "\" on "
+                            + EnumChatFormatting.WHITE + resolvedKey + EnumChatFormatting.GREEN + " ("
+                            + ChestRouteManager.getDraftSize() + " checkpoints).");
+                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY
+                            + "LMB #: remove, Hold LMB: drag (wheel adjusts Y), RMB: add, /ce save when done.");
+                }
+                break;
+            }
             case "on":
             case "true":
             case "1":
@@ -148,15 +175,24 @@ public class ChestEditCommand extends Command {
                 break;
             }
             case "save": {
+                String pathName;
+                String explicitMap;
+                String sourceMapBeforeSave = ChestRouteManager.getEditingSourceMapKey();
                 if (args.length < 2) {
-                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
-                            + "Usage: /ce save <name> [map_key]  — name is required.");
-                    return;
-                }
-                String pathName = args[1].trim();
-                String explicitMap = args.length >= 3 ? args[2].trim() : null;
-                if (explicitMap != null && explicitMap.isEmpty()) {
-                    explicitMap = null;
+                    String activeEditPath = ChestRouteManager.getEditingSourcePathName();
+                    if (activeEditPath == null || activeEditPath.isEmpty()) {
+                        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED
+                                + "Usage: /ce save <name> [map_key]  — name is required.");
+                        return;
+                    }
+                    pathName = activeEditPath;
+                    explicitMap = sourceMapBeforeSave;
+                } else {
+                    pathName = args[1].trim();
+                    explicitMap = args.length >= 3 ? args[2].trim() : null;
+                    if (explicitMap != null && explicitMap.isEmpty()) {
+                        explicitMap = null;
+                    }
                 }
                 int before = ChestRouteManager.getDraftSize();
                 String err = ChestRouteManager.saveDraft(explicitMap, pathName);
@@ -166,6 +202,12 @@ public class ChestEditCommand extends Command {
                     String key = explicitMap != null
                             ? HypixelScoreboardMapResolver.slugify(explicitMap)
                             : HypixelScoreboardMapResolver.tryResolveCurrentMapKey(Minecraft.getMinecraft());
+                    if ((key == null || "unknown".equals(key)) && sourceMapBeforeSave != null) {
+                        key = sourceMapBeforeSave;
+                    }
+                    if (key == null || "unknown".equals(key)) {
+                        key = ChestRouteManager.resolveCurrentMapKeyOrSavedMatch(Minecraft.getMinecraft());
+                    }
                     String pslug = HypixelScoreboardMapResolver.slugify(pathName);
                     Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Saved path "
                             + EnumChatFormatting.WHITE + pslug + EnumChatFormatting.GREEN + " on map "
@@ -188,12 +230,14 @@ public class ChestEditCommand extends Command {
     private void help() {
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + "/ce on"
                 + EnumChatFormatting.GRAY + " — right-click blocks as ordered checkpoints");
+        Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + "/ce edit <path> [map]"
+                + EnumChatFormatting.GRAY + " — load a saved route into the editor");
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY
                 + "While ON: LMB checkpoint number = remove, hold LMB = drag.");
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA
                 + "/ce checkpoints  |  remove <#>  |  swap <#> <#>  |  add  |  undo");
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA
-                + "/ce drag <#>  |  drop  |  save <name> [map_key]");
+                + "/ce drag <#>  |  drop  |  save [name] [map_key]");
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA
                 + "/ce saved  |  clear  |  off");
     }

@@ -118,8 +118,8 @@ public class RenderManagerMixin {
     private void gomod$mountDimEntitySimpleHead(Entity entityIn, float partialTicks, CallbackInfoReturnable<Boolean> cir) {
         boolean player = entityIn instanceof EntityPlayer;
         boolean bypass = player && RenderProfiler.shouldBypassPlayerHooks();
-        String deepSection = player
-                ? "DeepPlayer.RenderManager.head." + (bypass ? "bypassed" : "active") : null;
+        String deepSection = bypass ? "DeepPlayer.RenderManager.head.bypassed"
+                : "DeepPlayer.RenderManager.head.active";
         long deepProfile = player ? RenderProfiler.beginDeep(deepSection) : 0L;
         try {
             if (bypass) return;
@@ -163,8 +163,8 @@ public class RenderManagerMixin {
     private void gomod$mountDimEntitySimpleTail(Entity entityIn, float partialTicks, CallbackInfoReturnable<Boolean> cir) {
         boolean player = entityIn instanceof EntityPlayer;
         boolean bypass = player && RenderProfiler.shouldBypassPlayerHooks();
-        String deepSection = player
-                ? "DeepPlayer.RenderManager.tail." + (bypass ? "bypassed" : "active") : null;
+        String deepSection = bypass ? "DeepPlayer.RenderManager.tail.bypassed"
+                : "DeepPlayer.RenderManager.tail.active";
         long deepProfile = player ? RenderProfiler.beginDeep(deepSection) : 0L;
         try {
             if (bypass) return;

@@ -257,6 +257,18 @@ public class PlayerQueuer {
                 saveConfig();
                 return;
             }
+            loadConfig(file);
+        } catch (Exception e) {
+            System.err.println("[PlayerQueuer] Failed to load config: " + e.getMessage());
+        }
+    }
+
+    /** Package-private file seam so startup config restoration can be tested without touching the live profile. */
+    static void loadConfig(File file) {
+        if (file == null || !file.isFile()) {
+            return;
+        }
+        try {
             try (FileReader reader = new FileReader(file)) {
                 com.google.gson.JsonObject obj = new com.google.gson.JsonParser().parse(reader).getAsJsonObject();
                 enabled = obj.has("enabled") && obj.get("enabled").getAsBoolean();

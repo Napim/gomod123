@@ -2858,6 +2858,10 @@ public class KillCounter {
             tabOverlayProfileAliases.clear();
             tabOverlayRendererRows.clear();
             clearCurrentTabOverlayRow();
+            // PolyPlus can update badge visibility independently of GoMod's cached TAB text.
+            if (TabStatsLayoutMode.shouldSeparateStats() && PolyPlusTabBadge.isAvailable()) {
+                tabRightAlignedStatsColumnWidth = -1;
+            }
         }
         tabOverlayRenderDepth++;
     }
@@ -3534,8 +3538,10 @@ public class KillCounter {
         try {
             int columnWidth = getRightAlignedTabStatsColumnWidth(font);
             int statsWidth = font.getStringWidth(parts.stats);
-            float statsX = x + Math.max(font.getStringWidth(parts.left) + font.getCharWidth(' '),
-                    columnWidth - statsWidth);
+            // PolyPlus has already advanced the name draw past the badge.
+            float rowX = x - PolyPlusTabBadge.getAdvance(info);
+            float statsX = Math.max(x + font.getStringWidth(parts.left) + font.getCharWidth(' '),
+                    rowX + columnWidth - statsWidth);
             int leftEnd = font.drawString(parts.left, x, y, color, dropShadow);
             int statsEnd = font.drawString(parts.stats, statsX, y, color, dropShadow);
             return Math.max(leftEnd, statsEnd);
@@ -3610,7 +3616,7 @@ public class KillCounter {
                 int width = parts == null
                         ? font.getStringWidth(line)
                         : font.getStringWidth(left) + font.getCharWidth(' ') + font.getStringWidth(parts.stats);
-                max = Math.max(max, width);
+                max = Math.max(max, width + PolyPlusTabBadge.getAdvance(row));
             }
         }
         tabRightAlignedStatsColumnWidth = max;

@@ -37,6 +37,8 @@ public final class GomodSocialChat {
         public final boolean automaticCapeAccept;
         public final String fitAttachment;
         public final String emoteAttachment;
+        /** Local archive ID for a sent screenshot. */
+        public final String screenshotArchiveId;
 
         public Message(long ts, String from, String text, String kind) {
             this(ts, from, text, kind, "");
@@ -52,6 +54,12 @@ public final class GomodSocialChat {
         }
         public Message(long ts, String from, String text, String kind, String server,
                 String capeLabel, String capeImageBase64, boolean automaticCapeAccept,String fitAttachment) {
+            this(ts, from, text, kind, server, capeLabel, capeImageBase64, automaticCapeAccept, fitAttachment, "");
+        }
+
+        Message(long ts, String from, String text, String kind, String server,
+                String capeLabel, String capeImageBase64, boolean automaticCapeAccept, String fitAttachment,
+                String screenshotArchiveId) {
             this.ts = ts;
             this.from = from == null ? "" : from;
             this.text = text == null ? "" : text;
@@ -62,6 +70,7 @@ public final class GomodSocialChat {
             this.automaticCapeAccept = automaticCapeAccept;
             this.fitAttachment = LunarFitSharing.attachment(fitAttachment);
             this.emoteAttachment = GomodEmoteSharing.attachment(fitAttachment);
+            this.screenshotArchiveId = screenshotArchiveId == null ? "" : screenshotArchiveId;
         }
     }
 
@@ -231,16 +240,13 @@ public final class GomodSocialChat {
     }
 
     /** Called after relay accepts an outgoing screenshot (updates local thread). */
-    public static void onScreenshotSent(String peer, String fileName) {
+    public static void onScreenshotSent(String peer, String sender, long ts, String fileName, String screenshotArchiveId) {
         if (peer == null || peer.trim().isEmpty()) {
             return;
         }
-        Minecraft mc = Minecraft.getMinecraft();
-        String sender = GomodSocialPresence.sessionPlayerName(mc);
-        if (sender.isEmpty()) sender = "You";
-        long ts = System.currentTimeMillis();
         String label = fileName == null || fileName.isEmpty() ? "screenshot.png" : fileName;
-        GomodSocialStore.appendMessage(peer, new Message(ts, sender, label, "screenshot"));
+        GomodSocialStore.appendMessage(peer, new Message(ts, sender, label, "screenshot",
+                "", "", "", false, "", screenshotArchiveId));
         GomodSocialStore.markRead(peer, ts);
     }
 

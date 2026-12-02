@@ -10,12 +10,18 @@ public final class RouletteDebugCommand extends Command {
 
     @Override public void handle(String[] args) {
         String action = args.length == 0 ? "start" : args[0];
+        if (args.length <= 1 && ("summary".equalsIgnoreCase(action) || "last".equalsIgnoreCase(action))) {
+            for (String line : BlitzRouletteDebug.summaryLines()) {
+                Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + line);
+            }
+            return;
+        }
         String message;
-        if (args.length > 1) message = "Usage: /roulettedebug [start|stop|status]";
+        if (args.length > 1) message = "Usage: /roulettedebug [start|stop|status|summary]";
         else if ("start".equalsIgnoreCase(action)) message = BlitzRouletteDebug.start();
         else if ("stop".equalsIgnoreCase(action)) message = BlitzRouletteDebug.stop();
         else if ("status".equalsIgnoreCase(action)) message = BlitzRouletteDebug.status();
-        else message = "Usage: /roulettedebug [start|stop|status]";
+        else message = "Usage: /roulettedebug [start|stop|status|summary]";
         Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.AQUA + message);
     }
 }

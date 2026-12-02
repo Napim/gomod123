@@ -1729,13 +1729,21 @@ public final class LunarLockerUiBundlePatcher {
     private static final String CHUNKED_SCROLL_STYLE_SUFFIX =
             ",minHeight:0,maxHeight:\"100%\",overflowY:\"auto\",overflowX:\"hidden\","
                     + "overscrollBehavior:\"contain\",boxSizing:\"border-box\"";
-    private static final Pattern CHUNKED_SLIDER_PATTERN = Pattern.compile(
+    private static final String CHUNKED_SLIDER_SIGNATURE =
             "([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\\.forwardRef\\(\\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\\)=>\\{"
                     + "const ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\\.useRef\\(null\\),"
-                    + "([A-Za-z0-9_$]+)=\\6\\.useRef\\(null\\),"
+                    + "([A-Za-z0-9_$]+)=\\6\\.useRef\\(null\\),";
+    private static final Pattern CHUNKED_SLIDER_PATTERN = Pattern.compile(CHUNKED_SLIDER_SIGNATURE
                     + "([A-Za-z0-9_$]+)=\\6\\.useRef\\(([A-Za-z0-9_$]+)=>\\9\\.toFixed\\(2\\)\\),"
                     + "([A-Za-z0-9_$]+)=\\6\\.useRef\\(!1\\),"
                     + "([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)=>\\12\\.toFixed\\(2\\)");
+    private static final Pattern CHUNKED_FORMATTED_SLIDER_PATTERN = Pattern.compile(CHUNKED_SLIDER_SIGNATURE
+                    + "[A-Za-z0-9_$]+=\\6\\.useRef\\(\\3\\.format\\|\\|\\(([A-Za-z0-9_$]+)=>\\8\\.toFixed\\(2\\)\\)\\),"
+                    + "[A-Za-z0-9_$]+=\\6\\.useRef\\(!1\\),"
+                    + "[A-Za-z0-9_$]+=([A-Za-z0-9_$]+)=>\\3\\.format\\?\\3\\.format\\(\\9\\):\\9\\.toFixed\\(2\\)");
+    private static final Pattern CHUNKED_SLIDER_IMPORT_PATTERN = Pattern.compile(
+            "import\\{[A-Za-z0-9_$]+ as GomodLockerSlider\\}from\"\\./(?:color-picker-option|index)\\.js\";");
+    private static final Pattern CHUNKED_EXPORT_LIST_PATTERN = Pattern.compile("\\bexport\\{([^{}]*)\\}");
     private static final Pattern CHUNKED_INDEX5_FINISH_BUTTON_PATTERN = Pattern.compile(
             "([A-Za-z0-9_$]+)\\.jsx\\(([A-Za-z0-9_$]+),\\{text:\"Finish\",type:\"secondary\"");
     private static final Pattern CHUNKED_INDEX5_SETTINGS_COMPONENT_PATTERN = Pattern.compile(
@@ -1931,8 +1939,16 @@ public final class LunarLockerUiBundlePatcher {
         if (Files.isRegularFile(indexChunk)) {
             patchChunkFile(uiRoot, indexChunk, source -> transformHomeQueueIndex(source, homeQueueFragment));
         }
-        patchChunkFile(uiRoot, staticDir.resolve("color-picker-option.js"),
-                LunarLockerUiBundlePatcher::transformChunkedSliderFormatting);
+        Path legacySliderChunk = staticDir.resolve("color-picker-option.js");
+        String legacySliderExport = findChunkedSliderExport(legacySliderChunk);
+        Path sliderChunk = legacySliderExport != null ? legacySliderChunk : indexChunk;
+        String sliderExport = legacySliderExport != null ? legacySliderExport : findChunkedSliderExport(indexChunk);
+        if (sliderExport != null) {
+            patchChunkFile(uiRoot, sliderChunk, LunarLockerUiBundlePatcher::transformChunkedSliderFormatting);
+        } else {
+            System.out.println("[gomod] Locker slider stages skipped: "
+                    + uiRoot.relativize(staticDir) + " reason=slider export could not be resolved");
+        }
         Path scrollFile = findChunkedFile(staticDir, "window-base.js",
                 "minWidth:\"275px\",flex:\"1 1 auto\",alignItems:\"flex-start\",alignSelf:\"stretch\",flexDirection:\"column\",gap:\"var(--spacings-radii-3)\"");
         if (scrollFile != null) {
@@ -1941,25 +1957,69 @@ public final class LunarLockerUiBundlePatcher {
         Path mainChunk = findChunkedLockerMainFile(staticDir);
         if (mainChunk != null) {
             patchChunkFile(uiRoot, mainChunk, source -> {
-                String current = applyOptionalChunkStage(uiRoot, mainChunk, "cosmetic-appearance", currentOr(source),
-                        s -> transformChunkedCosmeticAppearanceIndex5(s, chunkedFragment));
+                String current = source;
+                if (sliderExport != null) {
+                    current = applyOptionalChunkStage(uiRoot, mainChunk, "cosmetic-appearance", current,
+                            s -> transformChunkedCosmeticAppearanceIndex5(s, chunkedFragment));
+                }
                 current = applyOptionalChunkStage(uiRoot, mainChunk, "locker-extras", current,
                         s -> transformChunkedLockerExtrasIndex5(s, chunkedExtras));
-                current = applyOptionalChunkStage(uiRoot, mainChunk, "badge-studio", current,
-                        s -> transformChunkedBadgeStudioIndex5(s, chunkedBadgeStudio));
+                if (sliderExport != null) {
+                    current = applyOptionalChunkStage(uiRoot, mainChunk, "badge-studio", current,
+                            s -> transformChunkedBadgeStudioIndex5(s, chunkedBadgeStudio));
+                }
                 current = applyOptionalChunkStage(uiRoot, mainChunk, "official-loadout", current,
                         s -> transformChunkedOfficialLoadoutIndex5(s, chunkedOfficialLoadout));
                 current = applyOptionalChunkStage(uiRoot, mainChunk, "fits-actions", current,
                         s -> transformChunkedFitsActionsIndex5(s, chunkedFitsActions));
                 current = applyOptionalChunkStage(uiRoot, mainChunk, "nametag-logo-color", current,
                         s -> transformChunkedNametagLogoColorIndex5(s, chunkedNametagLogoColor));
+                if (sliderExport != null && current.contains("GomodLockerSlider")) {
+                    String sliderImport = "import{" + sliderExport + " as GomodLockerSlider}from\"./"
+                            + sliderChunk.getFileName() + "\";";
+                    Matcher existingImport = CHUNKED_SLIDER_IMPORT_PATTERN.matcher(current);
+                    return existingImport.find()
+                            ? existingImport.replaceAll(Matcher.quoteReplacement(sliderImport))
+                            : sliderImport + current;
+                }
                 return current;
             });
         }
     }
 
-    private static String currentOr(String value) {
-        return value;
+    private static String findChunkedSliderExport(Path file) {
+        final String source;
+        try {
+            source = readUtf8File(file);
+        } catch (IOException error) {
+            return null;
+        }
+        Matcher slider = CHUNKED_SLIDER_PATTERN.matcher(source);
+        if (!slider.find()) {
+            slider = CHUNKED_FORMATTED_SLIDER_PATTERN.matcher(source);
+            if (!slider.find()) {
+                return null;
+            }
+        }
+        String component = slider.group(1);
+        if (slider.find()) {
+            return null;
+        }
+        Pattern exportEntry = Pattern.compile(Pattern.quote(component) + "(?: as ([A-Za-z0-9_$]+))?");
+        Matcher exportList = CHUNKED_EXPORT_LIST_PATTERN.matcher(source);
+        String exportName = null;
+        while (exportList.find()) {
+            for (String entry : exportList.group(1).split(",")) {
+                Matcher export = exportEntry.matcher(entry.trim());
+                if (export.matches()) {
+                    if (exportName != null) {
+                        return null;
+                    }
+                    exportName = export.group(1) == null ? component : export.group(1);
+                }
+            }
+        }
+        return exportName;
     }
 
     private static String applyOptionalChunkStage(Path uiRoot, Path file, String stageName,
@@ -2166,12 +2226,6 @@ public final class LunarLockerUiBundlePatcher {
         String sectionVar = settingsMatcher.group(2);
         if (settingsMatcher.find()) {
             throw new UnsupportedBundleException("chunked Cosmetic Settings section signature was ambiguous");
-        }
-
-        if (!source.contains("from\"./color-picker-option.js\";")) {
-            source = replaceUnique(source, "from\"./index.js\";",
-                    "from\"./index.js\";import{R as GomodLockerSlider}from\"./color-picker-option.js\";",
-                    "chunked slider import");
         }
 
         String normalizedFragment = fragment.trim();
@@ -2761,12 +2815,6 @@ public final class LunarLockerUiBundlePatcher {
             } else {
                 throw new UnsupportedBundleException("chunked badge studio tile signature was missing");
             }
-        }
-
-        if (!source.contains("from\"./color-picker-option.js\";")) {
-            source = replaceUnique(source, "from\"./index.js\";",
-                    "from\"./index.js\";import{R as GomodLockerSlider}from\"./color-picker-option.js\";",
-                    "chunked badge studio slider import");
         }
 
         if (!hasHelpers) {

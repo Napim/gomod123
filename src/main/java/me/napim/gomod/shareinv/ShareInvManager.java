@@ -35,10 +35,12 @@ import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * WebSocket client for {@code /shareinv}: pairs with the Java relay JAR or optional Node server.
@@ -49,6 +51,14 @@ public final class ShareInvManager {
     /** Hotbar index (0–8) stashed inside {@code items} for relays that only forward type/sessionId/from/items. */
     private static final String ITEMS_EMBEDDED_SELECTED_SLOT = "__gomod_sel";
     private static final int SYNC_INTERVAL_TICKS = 5;
+    /** ~3s @ 4 snapshots/sec — periodic resync even when inventory/stats did not change. */
+    static final int UNCHANGED_RESYNC_CYCLES = 12;
+    private static final ThreadLocal<JsonParser> WS_JSON_PARSER = new ThreadLocal<JsonParser>() {
+        @Override
+        protected JsonParser initialValue() {
+            return new JsonParser();
+        }
+    };
     /** ~4s @ 20tps — hosted relays/proxies often drop idle TCP before 10s without traffic. */
     private static final int KEEPALIVE_INTERVAL_TICKS = 80;
     /** Keep relay error hover text bounded so a verbose close reason cannot stall chat rendering. */
@@ -76,6 +86,21 @@ public final class ShareInvManager {
     private static volatile String activePeerName;
     private static volatile ShareSessionMode activeSessionMode;
     private static volatile ItemStack[] remoteSlots = emptySlots();
+    private static volatile long remoteSlotsVersion;
+    private static final int[] remoteSlotIds = new int[INV_SLOTS];
+    private static final int[] remoteSlotCounts = new int[INV_SLOTS];
+    private static final int[] remoteSlotDamages = new int[INV_SLOTS];
+    static {
+        Arrays.fill(remoteSlotIds, -1);
+    }
+    private static boolean peerFromApplied;
+    private static final AtomicReference<ParsedInvPeer> pendingInvPeer = new AtomicReference<>();
+    private static final AtomicBoolean invPeerDrainScheduled = new AtomicBoolean(false);
+    private static final OutboundSnapshotTracker outboundTracker = new OutboundSnapshotTracker();
+    private static final int[] outboundIds = new int[INV_SLOTS];
+    private static final int[] outboundCounts = new int[INV_SLOTS];
+    private static final int[] outboundMetas = new int[INV_SLOTS];
+    private static final StringBuilder outboundJsonBuilder = new StringBuilder(1024);
     /** Peer's selected hotbar index (0-8), for highlighting held item. */
     private static volatile int remoteSelectedHotbarSlot;
     /** Synced from peer {@code inv} payloads (vanilla-style HUD). */
@@ -397,6 +422,21 @@ public final class ShareInvManager {
         return new ItemStack[INV_SLOTS];
     }
 
+    private static void resetRemoteSlotsState() {
+        remoteSlots = emptySlots();
+        Arrays.fill(remoteSlotIds, -1);
+        Arrays.fill(remoteSlotCounts, 0);
+        Arrays.fill(remoteSlotDamages, 0);
+        remoteSlotsVersion++;
+        pendingInvPeer.set(null);
+        peerFromApplied = false;
+        outboundTracker.reset();
+    }
+
+    public static long getRemoteSlotsVersion() {
+        return remoteSlotsVersion;
+    }
+
     public static boolean isWantConnected() {
         return wantConnected;
     }
@@ -438,26 +478,26 @@ public final class ShareInvManager {
         return remotePeerUiState == 1;
     }
 
-    private static void parsePeerUiStateFromInvPeer(JsonObject msg) {
-        boolean set = false;
+    private static int parsePeerUiStateValue(JsonObject msg) {
         if (msg.has("inTitle") && msg.get("inTitle").isJsonPrimitive()) {
-            remotePeerUiState = msg.get("inTitle").getAsBoolean() ? 1 : 0;
-            set = true;
-        } else if (msg.has("inMenu") && msg.get("inMenu").isJsonPrimitive()) {
-            remotePeerUiState = msg.get("inMenu").getAsBoolean() ? 1 : 0;
-            set = true;
-        } else if (msg.has("inGame") && msg.get("inGame").isJsonPrimitive()) {
-            remotePeerUiState = msg.get("inGame").getAsBoolean() ? 0 : 1;
-            set = true;
+            return msg.get("inTitle").getAsBoolean() ? 1 : 0;
         }
-        if (!set && msg.has("screen") && msg.get("screen").isJsonPrimitive()) {
+        if (msg.has("inMenu") && msg.get("inMenu").isJsonPrimitive()) {
+            return msg.get("inMenu").getAsBoolean() ? 1 : 0;
+        }
+        if (msg.has("inGame") && msg.get("inGame").isJsonPrimitive()) {
+            return msg.get("inGame").getAsBoolean() ? 0 : 1;
+        }
+        if (msg.has("screen") && msg.get("screen").isJsonPrimitive()) {
             String sc = msg.get("screen").getAsString().toLowerCase(Locale.ROOT);
             if (sc.contains("title") || "main".equals(sc) || sc.contains("main_menu")) {
-                remotePeerUiState = 1;
-            } else if (!sc.isEmpty()) {
-                remotePeerUiState = 0;
+                return 1;
+            }
+            if (!sc.isEmpty()) {
+                return 0;
             }
         }
+        return -2;
     }
 
     /**
@@ -643,7 +683,7 @@ public final class ShareInvManager {
         activeSessionId = null;
         activePeerName = null;
         activeSessionMode = null;
-        remoteSlots = emptySlots();
+        resetRemoteSlotsState();
         remoteSelectedHotbarSlot = 0;
         resetRemoteStats();
         remotePeerUiState = -1;
@@ -945,7 +985,7 @@ public final class ShareInvManager {
         activeSessionId = null;
         activePeerName = null;
         activeSessionMode = null;
-        remoteSlots = emptySlots();
+        resetRemoteSlotsState();
         remoteSelectedHotbarSlot = 0;
         resetRemoteStats();
         shareInvDebugLoggedThisSession = false;
@@ -1109,8 +1149,7 @@ public final class ShareInvManager {
 
                 @Override
                 public void onMessage(String message) {
-                    Minecraft mc = Minecraft.getMinecraft();
-                    mc.addScheduledTask(() -> handleMessage(message));
+                    handleRawWebSocketMessage(message);
                 }
 
                 @Override
@@ -1148,7 +1187,7 @@ public final class ShareInvManager {
                     activeSessionId = null;
                     activePeerName = null;
                     activeSessionMode = null;
-                    remoteSlots = emptySlots();
+                    resetRemoteSlotsState();
                     remoteSelectedHotbarSlot = 0;
                     resetRemoteStats();
                     pendingSessionWelcomeChat = false;
@@ -1433,87 +1472,229 @@ public final class ShareInvManager {
         });
     }
 
-    private static JsonObject buildInventorySnapshot(Minecraft mc, String sessionId) {
-        if (mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null) {
-            return null;
+    public static final class OutboundSnapshotTracker {
+        private String sessionId;
+        private int selectedSlot;
+        private int healthBits;
+        private int healthMaxBits;
+        private int food;
+        private int foodSatBits;
+        private int armorPoints;
+        private int xpLevel;
+        private int xpBarBits;
+        private boolean inGame;
+        private final int[] itemIds = new int[INV_SLOTS];
+        private final int[] itemCounts = new int[INV_SLOTS];
+        private final int[] itemMetas = new int[INV_SLOTS];
+        private int unchangedSkips;
+
+        public OutboundSnapshotTracker() {
+            Arrays.fill(itemIds, -1);
         }
-        InventoryPlayer inv = mc.thePlayer.inventory;
-        JsonObject root = new JsonObject();
-        root.addProperty("type", "inv");
-        root.addProperty("sessionId", sessionId);
-        EntityPlayer p = mc.thePlayer;
-        int sel = inv.currentItem;
-        if (sel < 0) {
-            sel = 0;
+
+        public void reset() {
+            sessionId = null;
+            unchangedSkips = 0;
+            Arrays.fill(itemIds, -1);
+            Arrays.fill(itemCounts, 0);
+            Arrays.fill(itemMetas, 0);
         }
-        if (sel > 8) {
-            sel = 8;
+
+        public boolean shouldSendAndRecord(String sessionId, int selectedSlot, float health, float healthMax,
+                int food, float foodSat, int armorPoints, int xpLevel, float xpBar, boolean inGame,
+                int[] ids, int[] counts, int[] metas) {
+            if (sessionId == null || ids == null || counts == null || metas == null) {
+                return false;
+            }
+            int hpB = Float.floatToIntBits(finiteOrZero(health));
+            int hpMaxB = Float.floatToIntBits(finiteOrZero(healthMax));
+            int satB = Float.floatToIntBits(finiteOrZero(foodSat));
+            int xpB = Float.floatToIntBits(finiteOrZero(xpBar));
+            int len = Math.min(INV_SLOTS, Math.min(ids.length, Math.min(counts.length, metas.length)));
+            boolean same = sessionId.equals(this.sessionId)
+                    && selectedSlot == this.selectedSlot
+                    && hpB == this.healthBits
+                    && hpMaxB == this.healthMaxBits
+                    && food == this.food
+                    && satB == this.foodSatBits
+                    && armorPoints == this.armorPoints
+                    && xpLevel == this.xpLevel
+                    && xpB == this.xpBarBits
+                    && inGame == this.inGame;
+            if (same) {
+                for (int i = 0; i < len; i++) {
+                    int id = (ids[i] >= 0 && counts[i] > 0) ? ids[i] : -1;
+                    int cnt = id >= 0 ? counts[i] : 0;
+                    int meta = id >= 0 ? metas[i] : 0;
+                    if (id != this.itemIds[i] || cnt != this.itemCounts[i] || meta != this.itemMetas[i]) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same && len < INV_SLOTS) {
+                    for (int i = len; i < INV_SLOTS; i++) {
+                        if (this.itemIds[i] != -1) {
+                            same = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (same && unchangedSkips < UNCHANGED_RESYNC_CYCLES) {
+                unchangedSkips++;
+                return false;
+            }
+            this.sessionId = sessionId;
+            this.selectedSlot = selectedSlot;
+            this.healthBits = hpB;
+            this.healthMaxBits = hpMaxB;
+            this.food = food;
+            this.foodSatBits = satB;
+            this.armorPoints = armorPoints;
+            this.xpLevel = xpLevel;
+            this.xpBarBits = xpB;
+            this.inGame = inGame;
+            this.unchangedSkips = 0;
+            for (int i = 0; i < INV_SLOTS; i++) {
+                if (i < len && ids[i] >= 0 && counts[i] > 0) {
+                    this.itemIds[i] = ids[i];
+                    this.itemCounts[i] = counts[i];
+                    this.itemMetas[i] = metas[i];
+                } else {
+                    this.itemIds[i] = -1;
+                    this.itemCounts[i] = 0;
+                    this.itemMetas[i] = 0;
+                }
+            }
+            return true;
         }
-        root.addProperty("selectedSlot", sel);
-        float absorption = 0.0f;
-        try {
-            absorption = p.getAbsorptionAmount();
-        } catch (Throwable ignored) {}
-        float hpVal = p.getHealth() + absorption;
-        root.addProperty("health", hpVal);
-        root.addProperty("hp", hpVal);
-        root.addProperty("healthMax", p.getMaxHealth());
-        root.addProperty("maxHealth", p.getMaxHealth());
-        root.addProperty("food", p.getFoodStats().getFoodLevel());
-        root.addProperty("foodSat", p.getFoodStats().getSaturationLevel());
-        root.addProperty("armorPoints", p.getTotalArmorValue());
-        root.addProperty("xpLevel", p.experienceLevel);
-        root.addProperty("level", p.experienceLevel);
-        float xpFill = p.experience;
-        root.addProperty("xpBar", xpFill);
-        root.addProperty("experience", xpFill);
+    }
+
+    private static float finiteOrZero(float v) {
+        return (Float.isNaN(v) || Float.isInfinite(v)) ? 0.0f : v;
+    }
+
+    private static void appendJsonString(StringBuilder sb, String value) {
+        sb.append('"');
+        if (value != null) {
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c == '"' || c == '\\') {
+                    sb.append('\\').append(c);
+                } else if (c < 0x20) {
+                    sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                } else {
+                    sb.append(c);
+                }
+            }
+        }
+        sb.append('"');
+    }
+
+    private static void appendHudFields(StringBuilder sb, int sel, float hpVal, float maxHealth,
+            int food, float foodSat, int armorPoints, int xpLevel, float xpFill) {
+        sb.append("\"selectedSlot\":").append(sel)
+                .append(",\"health\":").append(hpVal)
+                .append(",\"hp\":").append(hpVal)
+                .append(",\"healthMax\":").append(maxHealth)
+                .append(",\"maxHealth\":").append(maxHealth)
+                .append(",\"food\":").append(food)
+                .append(",\"foodSat\":").append(foodSat)
+                .append(",\"armorPoints\":").append(armorPoints)
+                .append(",\"xpLevel\":").append(xpLevel)
+                .append(",\"level\":").append(xpLevel)
+                .append(",\"xpBar\":").append(xpFill)
+                .append(",\"experience\":").append(xpFill);
+    }
+
+    /** Serializes an {@code inv} payload without allocating intermediate Gson DOM trees. */
+    public static String serializeInventorySnapshotJson(String sessionId, int selectedSlot,
+            float health, float healthMax, int food, float foodSat, int armorPoints,
+            int xpLevel, float xpBar, boolean inGame,
+            int[] itemIds, int[] itemCounts, int[] itemMetas, StringBuilder scratch) {
+        StringBuilder sb = scratch != null ? scratch : new StringBuilder(1024);
+        sb.setLength(0);
+        int sel = Math.max(0, Math.min(8, selectedSlot));
+        float hpVal = finiteOrZero(health);
+        float maxHp = finiteOrZero(healthMax);
+        float sat = finiteOrZero(foodSat);
+        float xpFill = finiteOrZero(xpBar);
+        sb.append("{\"type\":\"inv\",\"sessionId\":");
+        appendJsonString(sb, sessionId);
+        sb.append(',');
+        appendHudFields(sb, sel, hpVal, maxHp, food, sat, armorPoints, xpLevel, xpFill);
         // Redundant nested copy: some hosted relays strip flat keys; full forward still sends this object.
-        JsonObject hud = new JsonObject();
-        hud.addProperty("selectedSlot", sel);
-        hud.addProperty("health", hpVal);
-        hud.addProperty("hp", hpVal);
-        hud.addProperty("healthMax", p.getMaxHealth());
-        hud.addProperty("maxHealth", p.getMaxHealth());
-        hud.addProperty("food", p.getFoodStats().getFoodLevel());
-        hud.addProperty("foodSat", p.getFoodStats().getSaturationLevel());
-        hud.addProperty("armorPoints", p.getTotalArmorValue());
-        hud.addProperty("xpLevel", p.experienceLevel);
-        hud.addProperty("level", p.experienceLevel);
-        hud.addProperty("xpBar", xpFill);
-        hud.addProperty("experience", xpFill);
-        root.add("hud", hud);
-        JsonObject items = new JsonObject();
-        for (int i = 0; i < INV_SLOTS; i++) {
-            ItemStack st = inv.getStackInSlot(i);
-            if (st == null || st.stackSize <= 0) {
-                continue;
+        sb.append(",\"hud\":{");
+        appendHudFields(sb, sel, hpVal, maxHp, food, sat, armorPoints, xpLevel, xpFill);
+        sb.append("},\"items\":{");
+        if (itemIds != null && itemCounts != null && itemMetas != null) {
+            int len = Math.min(INV_SLOTS, Math.min(itemIds.length, Math.min(itemCounts.length, itemMetas.length)));
+            for (int i = 0; i < len; i++) {
+                int id = itemIds[i];
+                int cnt = itemCounts[i];
+                if (id < 0 || cnt <= 0) {
+                    continue;
+                }
+                sb.append('"').append(i).append("\":[").append(id).append(',').append(cnt)
+                        .append(',').append(itemMetas[i]).append("],");
             }
-            Item it = st.getItem();
-            if (it == null) {
-                continue;
-            }
-            int id = Item.getIdFromItem(it);
-            JsonArray a = new JsonArray();
-            a.add(new JsonPrimitive(id));
-            a.add(new JsonPrimitive(st.stackSize));
-            a.add(new JsonPrimitive(st.getMetadata()));
-            items.add(String.valueOf(i), a);
         }
-        items.addProperty(ITEMS_EMBEDDED_SELECTED_SLOT, sel);
-        root.add("items", items);
-        // So the remote client clears "unknown" UI state and never relies on tab-list heuristics for us.
-        root.addProperty("inGame", mc.theWorld != null);
-        return root;
+        sb.append('"').append(ITEMS_EMBEDDED_SELECTED_SLOT).append("\":").append(sel).append('}');
+        sb.append(",\"inGame\":").append(inGame).append('}');
+        return sb.toString();
     }
 
     private static void sendInventorySnapshot(Minecraft mc, String sessionId) {
         WebSocketClient s = socket;
-        JsonObject root = buildInventorySnapshot(mc, sessionId);
-        if (s == null || !s.isOpen() || root == null) {
+        if (s == null || !s.isOpen() || s.hasBufferedData()
+                || mc == null || mc.thePlayer == null || mc.thePlayer.inventory == null || sessionId == null) {
             return;
         }
+        EntityPlayer p = mc.thePlayer;
+        InventoryPlayer inv = p.inventory;
+        int sel = inv.currentItem;
+        if (sel < 0) sel = 0;
+        if (sel > 8) sel = 8;
+        float absorption = 0.0f;
         try {
-            s.send(root.toString());
+            absorption = p.getAbsorptionAmount();
+        } catch (Throwable ignored) {}
+        float hpVal = finiteOrZero(p.getHealth() + absorption);
+        float maxHealth = finiteOrZero(p.getMaxHealth());
+        int food = p.getFoodStats().getFoodLevel();
+        float foodSat = finiteOrZero(p.getFoodStats().getSaturationLevel());
+        int armorPoints = p.getTotalArmorValue();
+        int xpLevel = p.experienceLevel;
+        float xpFill = finiteOrZero(p.experience);
+        boolean inGame = mc.theWorld != null;
+        for (int i = 0; i < INV_SLOTS; i++) {
+            ItemStack st = inv.getStackInSlot(i);
+            if (st == null || st.stackSize <= 0) {
+                outboundIds[i] = -1;
+                outboundCounts[i] = 0;
+                outboundMetas[i] = 0;
+                continue;
+            }
+            Item it = st.getItem();
+            if (it == null) {
+                outboundIds[i] = -1;
+                outboundCounts[i] = 0;
+                outboundMetas[i] = 0;
+                continue;
+            }
+            outboundIds[i] = Item.getIdFromItem(it);
+            outboundCounts[i] = st.stackSize;
+            outboundMetas[i] = st.getMetadata();
+        }
+        if (!outboundTracker.shouldSendAndRecord(sessionId, sel, hpVal, maxHealth, food, foodSat,
+                armorPoints, xpLevel, xpFill, inGame, outboundIds, outboundCounts, outboundMetas)) {
+            return;
+        }
+        String json = serializeInventorySnapshotJson(sessionId, sel, hpVal, maxHealth, food, foodSat,
+                armorPoints, xpLevel, xpFill, inGame, outboundIds, outboundCounts, outboundMetas,
+                outboundJsonBuilder);
+        try {
+            s.send(json);
         } catch (Throwable ignored) {}
     }
 
@@ -1549,89 +1730,197 @@ public final class ShareInvManager {
         return Integer.MIN_VALUE;
     }
 
-    private static void applyRemoteStatsFromMessage(JsonObject msg) {
-        try {
-            JsonObject hud = msg.has("hud") && msg.get("hud").isJsonObject() ? msg.getAsJsonObject("hud") : null;
-            float h = readRemoteFloat(msg, "health");
-            if (Float.isNaN(h)) {
-                h = readRemoteFloat(msg, "hp");
-            }
-            if (Float.isNaN(h) && hud != null) {
-                h = readRemoteFloat(hud, "health");
-                if (Float.isNaN(h)) {
-                    h = readRemoteFloat(hud, "hp");
-                }
-            }
-            if (!Float.isNaN(h)) {
-                remoteHealth = h;
-            }
-            float hm = readRemoteFloat(msg, "healthMax");
-            if (Float.isNaN(hm)) {
-                hm = readRemoteFloat(msg, "maxHealth");
-            }
-            if (Float.isNaN(hm) && hud != null) {
-                hm = readRemoteFloat(hud, "healthMax");
-                if (Float.isNaN(hm)) {
-                    hm = readRemoteFloat(hud, "maxHealth");
-                }
-            }
-            if (!Float.isNaN(hm)) {
-                remoteHealthMax = Math.max(0.5f, hm);
-            }
-            int food = readRemoteInt(msg, "food");
-            if (food == Integer.MIN_VALUE && hud != null) {
-                food = readRemoteInt(hud, "food");
-            }
-            if (food != Integer.MIN_VALUE) {
-                remoteFood = food;
-            }
-            float fs = readRemoteFloat(msg, "foodSat");
-            if (Float.isNaN(fs) && hud != null) {
-                fs = readRemoteFloat(hud, "foodSat");
-            }
-            if (!Float.isNaN(fs)) {
-                remoteFoodSat = fs;
-            }
-            int ap = readRemoteInt(msg, "armorPoints");
-            if (ap == Integer.MIN_VALUE && hud != null) {
-                ap = readRemoteInt(hud, "armorPoints");
-            }
-            if (ap != Integer.MIN_VALUE) {
-                remoteArmorPoints = ap;
-            }
-            int xl = readRemoteInt(msg, "xpLevel");
-            if (xl == Integer.MIN_VALUE) {
-                xl = readRemoteInt(msg, "level");
-            }
-            if (xl == Integer.MIN_VALUE && hud != null) {
-                xl = readRemoteInt(hud, "xpLevel");
-                if (xl == Integer.MIN_VALUE) {
-                    xl = readRemoteInt(hud, "level");
-                }
-            }
-            if (xl != Integer.MIN_VALUE) {
-                remoteXpLevel = xl;
-            }
-            float xb = readRemoteFloat(msg, "xpBar");
-            if (Float.isNaN(xb)) {
-                xb = readRemoteFloat(msg, "experience");
-            }
-            if (Float.isNaN(xb) && hud != null) {
-                xb = readRemoteFloat(hud, "xpBar");
-                if (Float.isNaN(xb)) {
-                    xb = readRemoteFloat(hud, "experience");
-                }
-            }
-            if (!Float.isNaN(xb)) {
-                remoteXpBar = Math.max(0.0f, Math.min(1.0f, xb));
-            }
-        } catch (Exception ignored) {}
+    public static final class ParsedInvPeer {
+        public final String sessionId;
+        public final String from;
+        public final int uiState;
+        public final int selectedSlot;
+        public final float health;
+        public final float healthMax;
+        public final int food;
+        public final float foodSat;
+        public final int armorPoints;
+        public final int xpLevel;
+        public final float xpBar;
+        public final boolean hasItems;
+        public final int[] itemIds;
+        public final int[] itemCounts;
+        public final int[] itemDamages;
+        public final int embeddedSelectedSlot;
+        public final String debugSummary;
+
+        ParsedInvPeer(String sessionId, String from, int uiState, int selectedSlot,
+                float health, float healthMax, int food, float foodSat, int armorPoints,
+                int xpLevel, float xpBar, boolean hasItems,
+                int[] itemIds, int[] itemCounts, int[] itemDamages,
+                int embeddedSelectedSlot, String debugSummary) {
+            this.sessionId = sessionId;
+            this.from = from;
+            this.uiState = uiState;
+            this.selectedSlot = selectedSlot;
+            this.health = health;
+            this.healthMax = healthMax;
+            this.food = food;
+            this.foodSat = foodSat;
+            this.armorPoints = armorPoints;
+            this.xpLevel = xpLevel;
+            this.xpBar = xpBar;
+            this.hasItems = hasItems;
+            this.itemIds = itemIds;
+            this.itemCounts = itemCounts;
+            this.itemDamages = itemDamages;
+            this.embeddedSelectedSlot = embeddedSelectedSlot;
+            this.debugSummary = debugSummary;
+        }
     }
 
-    private static void handleMessage(String raw) {
+    public static ParsedInvPeer parseInvPeerMessage(JsonObject msg, boolean includeDebugSummary) {
+        String sessionId = (msg.has("sessionId") && msg.get("sessionId").isJsonPrimitive())
+                ? msg.get("sessionId").getAsString() : null;
+        String from = (msg.has("from") && msg.get("from").isJsonPrimitive())
+                ? msg.get("from").getAsString() : null;
+        int uiState = parsePeerUiStateValue(msg);
+        JsonObject hud = msg.has("hud") && msg.get("hud").isJsonObject() ? msg.getAsJsonObject("hud") : null;
+
+        int selectedSlot = readRemoteInt(msg, "selectedSlot");
+        if (selectedSlot == Integer.MIN_VALUE && hud != null) {
+            selectedSlot = readRemoteInt(hud, "selectedSlot");
+        }
+
+        float health = readRemoteFloat(msg, "health");
+        if (Float.isNaN(health)) health = readRemoteFloat(msg, "hp");
+        if (Float.isNaN(health) && hud != null) {
+            health = readRemoteFloat(hud, "health");
+            if (Float.isNaN(health)) health = readRemoteFloat(hud, "hp");
+        }
+
+        float healthMax = readRemoteFloat(msg, "healthMax");
+        if (Float.isNaN(healthMax)) healthMax = readRemoteFloat(msg, "maxHealth");
+        if (Float.isNaN(healthMax) && hud != null) {
+            healthMax = readRemoteFloat(hud, "healthMax");
+            if (Float.isNaN(healthMax)) healthMax = readRemoteFloat(hud, "maxHealth");
+        }
+
+        int food = readRemoteInt(msg, "food");
+        if (food == Integer.MIN_VALUE && hud != null) food = readRemoteInt(hud, "food");
+
+        float foodSat = readRemoteFloat(msg, "foodSat");
+        if (Float.isNaN(foodSat) && hud != null) foodSat = readRemoteFloat(hud, "foodSat");
+
+        int armorPoints = readRemoteInt(msg, "armorPoints");
+        if (armorPoints == Integer.MIN_VALUE && hud != null) armorPoints = readRemoteInt(hud, "armorPoints");
+
+        int xpLevel = readRemoteInt(msg, "xpLevel");
+        if (xpLevel == Integer.MIN_VALUE) xpLevel = readRemoteInt(msg, "level");
+        if (xpLevel == Integer.MIN_VALUE && hud != null) {
+            xpLevel = readRemoteInt(hud, "xpLevel");
+            if (xpLevel == Integer.MIN_VALUE) xpLevel = readRemoteInt(hud, "level");
+        }
+
+        float xpBar = readRemoteFloat(msg, "xpBar");
+        if (Float.isNaN(xpBar)) xpBar = readRemoteFloat(msg, "experience");
+        if (Float.isNaN(xpBar) && hud != null) {
+            xpBar = readRemoteFloat(hud, "xpBar");
+            if (Float.isNaN(xpBar)) xpBar = readRemoteFloat(hud, "experience");
+        }
+
+        boolean hasItems = msg.has("items") && msg.get("items").isJsonObject();
+        int[] ids = null;
+        int[] counts = null;
+        int[] damages = null;
+        int embeddedSel = Integer.MIN_VALUE;
+        if (hasItems) {
+            ids = new int[INV_SLOTS];
+            Arrays.fill(ids, -1);
+            counts = new int[INV_SLOTS];
+            damages = new int[INV_SLOTS];
+            JsonObject itemsEl = msg.getAsJsonObject("items");
+            if (itemsEl.has(ITEMS_EMBEDDED_SELECTED_SLOT)
+                    && itemsEl.get(ITEMS_EMBEDDED_SELECTED_SLOT).isJsonPrimitive()) {
+                try {
+                    embeddedSel = itemsEl.getAsJsonPrimitive(ITEMS_EMBEDDED_SELECTED_SLOT).getAsInt();
+                } catch (Exception ignored) {}
+            }
+            for (Map.Entry<String, JsonElement> e : itemsEl.entrySet()) {
+                try {
+                    if (ITEMS_EMBEDDED_SELECTED_SLOT.equals(e.getKey())) {
+                        continue;
+                    }
+                    int slot = Integer.parseInt(e.getKey());
+                    if (slot < 0 || slot >= INV_SLOTS) {
+                        continue;
+                    }
+                    JsonArray a = e.getValue().getAsJsonArray();
+                    int id = a.get(0).getAsInt();
+                    int cnt = a.get(1).getAsInt();
+                    int dmg = a.get(2).getAsInt();
+                    if (id >= 0 && cnt > 0) {
+                        ids[slot] = id;
+                        counts[slot] = cnt;
+                        damages[slot] = dmg;
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+
+        String debugSummary = null;
+        if (includeDebugSummary) {
+            StringBuilder dbg = new StringBuilder();
+            dbg.append("keys=[");
+            boolean first = true;
+            for (Map.Entry<String, JsonElement> e : msg.entrySet()) {
+                if (!first) dbg.append(',');
+                first = false;
+                dbg.append(e.getKey());
+            }
+            dbg.append("] ");
+            for (String k : new String[]{"from", "health", "hp", "healthMax", "maxHealth", "xpLevel", "level", "xpBar",
+                    "experience", "selectedSlot"}) {
+                if (msg.has(k)) {
+                    dbg.append(k).append('=').append(msg.get(k)).append(' ');
+                }
+            }
+            dbg.append(hud != null ? "hud=yes " : "hud=no ");
+            if (hasItems) {
+                JsonObject io = msg.getAsJsonObject("items");
+                dbg.append("items=").append(io.entrySet().size()).append("keys ");
+                if (io.has(ITEMS_EMBEDDED_SELECTED_SLOT)) {
+                    dbg.append("embSel=").append(io.get(ITEMS_EMBEDDED_SELECTED_SLOT)).append(' ');
+                }
+            } else {
+                dbg.append("items=absent");
+            }
+            debugSummary = dbg.toString().trim();
+        }
+
+        return new ParsedInvPeer(sessionId, from, uiState, selectedSlot, health, healthMax, food, foodSat,
+                armorPoints, xpLevel, xpBar, hasItems, ids, counts, damages, embeddedSel, debugSummary);
+    }
+
+    public static boolean diffRemoteSlotArrays(int[] prevIds, int[] prevCounts, int[] prevDamages,
+            int[] nextIds, int[] nextCounts, int[] nextDamages) {
+        for (int i = 0; i < INV_SLOTS; i++) {
+            int pId = (prevIds != null && i < prevIds.length && prevIds[i] >= 0 && prevCounts != null
+                    && i < prevCounts.length && prevCounts[i] > 0) ? prevIds[i] : -1;
+            int pCnt = pId >= 0 ? prevCounts[i] : 0;
+            int pDmg = (pId >= 0 && prevDamages != null && i < prevDamages.length) ? prevDamages[i] : 0;
+
+            int nId = (nextIds != null && i < nextIds.length && nextIds[i] >= 0 && nextCounts != null
+                    && i < nextCounts.length && nextCounts[i] > 0) ? nextIds[i] : -1;
+            int nCnt = nId >= 0 ? nextCounts[i] : 0;
+            int nDmg = (nId >= 0 && nextDamages != null && i < nextDamages.length) ? nextDamages[i] : 0;
+
+            if (pId != nId || pCnt != nCnt || pDmg != nDmg) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void handleRawWebSocketMessage(String raw) {
         JsonObject msg;
         try {
-            JsonElement el = JSON_PARSER.parse(raw);
+            JsonElement el = WS_JSON_PARSER.get().parse(raw);
             if (el == null || !el.isJsonObject()) {
                 return;
             }
@@ -1639,11 +1928,140 @@ public final class ShareInvManager {
         } catch (Exception e) {
             return;
         }
-        if (!msg.has("type")) {
+        if (!msg.has("type") || !msg.get("type").isJsonPrimitive()) {
             return;
         }
         String type = msg.get("type").getAsString();
+        if ("pong".equals(type)) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null) {
+            return;
+        }
+        if ("inv_peer".equals(type)) {
+            ParsedInvPeer parsed = parseInvPeerMessage(msg, shareInvDebugToChat && !shareInvDebugLoggedThisSession);
+            pendingInvPeer.set(parsed);
+            if (invPeerDrainScheduled.compareAndSet(false, true)) {
+                mc.addScheduledTask(ShareInvManager::drainPendingInvPeer);
+            }
+            return;
+        }
+        mc.addScheduledTask(() -> handleParsedMessage(type, msg));
+    }
 
+    private static void drainPendingInvPeer() {
+        invPeerDrainScheduled.set(false);
+        ParsedInvPeer parsed = pendingInvPeer.getAndSet(null);
+        if (parsed == null) {
+            return;
+        }
+        if (pendingInvPeer.get() != null && invPeerDrainScheduled.compareAndSet(false, true)) {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc != null) {
+                mc.addScheduledTask(ShareInvManager::drainPendingInvPeer);
+            }
+        }
+        applyParsedInvPeer(parsed);
+    }
+
+    private static void applyParsedInvPeer(ParsedInvPeer parsed) {
+        String sid = activeSessionId;
+        if (sid == null) {
+            return;
+        }
+        if (parsed.sessionId != null && !parsed.sessionId.equals(sid)) {
+            return;
+        }
+        if (shareInvDebugToChat && !shareInvDebugLoggedThisSession && parsed.debugSummary != null) {
+            shareInvDebugLoggedThisSession = true;
+            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.DARK_GRAY + "[ShareInv debug] first inv_peer: "
+                    + EnumChatFormatting.WHITE + parsed.debugSummary);
+        }
+        if (parsed.from != null && !parsed.from.isEmpty()
+                && (!peerFromApplied || activePeerName == null || !parsed.from.equalsIgnoreCase(activePeerName))) {
+            activePeerName = resolveMinecraftUsernameCasing(parsed.from);
+            peerFromApplied = true;
+        }
+        if (parsed.uiState != -2) {
+            remotePeerUiState = parsed.uiState;
+        }
+        if (pendingSessionWelcomeChat) {
+            pendingSessionWelcomeChat = false;
+            pendingWelcomeFallbackTicks = 0;
+            String peerDisplay = getPeerHudName();
+            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + activeSessionVerb(activeSessionMode)
+                    + EnumChatFormatting.AQUA + peerDisplay + EnumChatFormatting.GREEN
+                    + ". /" + activeCommandName(activeSessionMode) + " stop to end.");
+        }
+        if (parsed.selectedSlot != Integer.MIN_VALUE) {
+            remoteSelectedHotbarSlot = Math.max(0, Math.min(8, parsed.selectedSlot));
+        }
+        if (!Float.isNaN(parsed.health)) {
+            remoteHealth = parsed.health;
+        }
+        if (!Float.isNaN(parsed.healthMax)) {
+            remoteHealthMax = Math.max(0.5f, parsed.healthMax);
+        }
+        if (parsed.food != Integer.MIN_VALUE) {
+            remoteFood = parsed.food;
+        }
+        if (!Float.isNaN(parsed.foodSat)) {
+            remoteFoodSat = parsed.foodSat;
+        }
+        if (parsed.armorPoints != Integer.MIN_VALUE) {
+            remoteArmorPoints = parsed.armorPoints;
+        }
+        if (parsed.xpLevel != Integer.MIN_VALUE) {
+            remoteXpLevel = parsed.xpLevel;
+        }
+        if (!Float.isNaN(parsed.xpBar)) {
+            remoteXpBar = Math.max(0.0f, Math.min(1.0f, parsed.xpBar));
+        }
+        if (parsed.hasItems) {
+            if (parsed.embeddedSelectedSlot != Integer.MIN_VALUE) {
+                remoteSelectedHotbarSlot = Math.max(0, Math.min(8, parsed.embeddedSelectedSlot));
+            }
+            applyRemoteItemsDiff(parsed.itemIds, parsed.itemCounts, parsed.itemDamages);
+        }
+    }
+
+    private static void applyRemoteItemsDiff(int[] nextIds, int[] nextCounts, int[] nextDamages) {
+        if (!diffRemoteSlotArrays(remoteSlotIds, remoteSlotCounts, remoteSlotDamages,
+                nextIds, nextCounts, nextDamages)) {
+            return;
+        }
+        ItemStack[] prev = remoteSlots;
+        ItemStack[] next = emptySlots();
+        for (int i = 0; i < INV_SLOTS; i++) {
+            int nId = (nextIds != null && i < nextIds.length && nextIds[i] >= 0 && nextCounts != null
+                    && i < nextCounts.length && nextCounts[i] > 0) ? nextIds[i] : -1;
+            int nCnt = nId >= 0 ? nextCounts[i] : 0;
+            int nDmg = (nId >= 0 && nextDamages != null && i < nextDamages.length) ? nextDamages[i] : 0;
+            if (nId == remoteSlotIds[i] && nCnt == remoteSlotCounts[i] && nDmg == remoteSlotDamages[i]) {
+                next[i] = (prev != null && i < prev.length) ? prev[i] : null;
+                continue;
+            }
+            if (nId >= 0 && nCnt > 0) {
+                Item it = Item.getItemById(nId);
+                if (it != null) {
+                    next[i] = new ItemStack(it, nCnt, nDmg);
+                    remoteSlotIds[i] = nId;
+                    remoteSlotCounts[i] = nCnt;
+                    remoteSlotDamages[i] = nDmg;
+                    continue;
+                }
+            }
+            next[i] = null;
+            remoteSlotIds[i] = -1;
+            remoteSlotCounts[i] = 0;
+            remoteSlotDamages[i] = 0;
+        }
+        remoteSlots = next;
+        remoteSlotsVersion++;
+    }
+
+    private static void handleParsedMessage(String type, JsonObject msg) {
         switch (type) {
             case "hello_ok":
                 relayHelloAcked = true;
@@ -1884,13 +2302,14 @@ public final class ShareInvManager {
                 lastStaleSessionErrorChatKey = "";
                 lastStaleSessionErrorChatMs = 0L;
                 acceptedInviteModeHint = ShareSessionMode.SHARE_INV;
-                remoteSlots = emptySlots();
+                resetRemoteSlotsState();
                 remoteSelectedHotbarSlot = 0;
                 resetRemoteStats();
                 remotePeerUiState = -1;
                 shareInvDebugLoggedThisSession = false;
                 pendingSessionWelcomeChat = true;
                 pendingWelcomeFallbackTicks = 0;
+                syncTickCounter = SYNC_INTERVAL_TICKS;
                 clearPendingInvite();
                 String role = msg.has("role") && msg.get("role").isJsonPrimitive()
                         ? msg.get("role").getAsString() : "";
@@ -1918,7 +2337,7 @@ public final class ShareInvManager {
                 activeSessionId = null;
                 activePeerName = null;
                 activeSessionMode = null;
-                remoteSlots = emptySlots();
+                resetRemoteSlotsState();
                 remoteSelectedHotbarSlot = 0;
                 resetRemoteStats();
                 remotePeerUiState = -1;
@@ -1930,123 +2349,12 @@ public final class ShareInvManager {
                 pendingWelcomeFallbackTicks = 0;
                 break;
             }
-            case "inv_peer": {
-                if (shareInvDebugToChat && !shareInvDebugLoggedThisSession) {
-                    shareInvDebugLoggedThisSession = true;
-                    StringBuilder dbg = new StringBuilder();
-                    dbg.append("keys=[");
-                    boolean first = true;
-                    for (java.util.Map.Entry<String, JsonElement> e : msg.entrySet()) {
-                        if (!first) {
-                            dbg.append(',');
-                        }
-                        first = false;
-                        dbg.append(e.getKey());
-                    }
-                    dbg.append("] ");
-                    for (String k : new String[]{"from", "health", "hp", "healthMax", "maxHealth", "xpLevel", "level", "xpBar",
-                            "experience", "selectedSlot"}) {
-                        if (msg.has(k)) {
-                            dbg.append(k).append('=').append(msg.get(k)).append(' ');
-                        }
-                    }
-                    if (msg.has("hud") && msg.get("hud").isJsonObject()) {
-                        dbg.append("hud=yes ");
-                    } else {
-                        dbg.append("hud=no ");
-                    }
-                    if (msg.has("items") && msg.get("items").isJsonObject()) {
-                        JsonObject io = msg.getAsJsonObject("items");
-                        dbg.append("items=").append(io.entrySet().size()).append("keys ");
-                        if (io.has(ITEMS_EMBEDDED_SELECTED_SLOT)) {
-                            dbg.append("embSel=").append(io.get(ITEMS_EMBEDDED_SELECTED_SLOT)).append(' ');
-                        }
-                    } else {
-                        dbg.append("items=absent");
-                    }
-                    Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.DARK_GRAY + "[ShareInv debug] first inv_peer: "
-                            + EnumChatFormatting.WHITE + dbg.toString().trim());
-                }
-                if (msg.has("from") && msg.get("from").isJsonPrimitive()) {
-                    String from = msg.get("from").getAsString();
-                    if (from != null && !from.isEmpty()
-                            && (activePeerName == null || from.equalsIgnoreCase(activePeerName))) {
-                        activePeerName = resolveMinecraftUsernameCasing(from);
-                    }
-                }
-                parsePeerUiStateFromInvPeer(msg);
-                if (pendingSessionWelcomeChat && activeSessionId != null) {
-                    String msgSid = msg.has("sessionId") && msg.get("sessionId").isJsonPrimitive()
-                            ? msg.get("sessionId").getAsString() : null;
-                    if (msgSid == null || msgSid.equals(activeSessionId)) {
-                        pendingSessionWelcomeChat = false;
-                        pendingWelcomeFallbackTicks = 0;
-                        final String sidCheck = activeSessionId;
-                        final ShareSessionMode welcomeMode = activeSessionMode;
-                        final Minecraft wmc = Minecraft.getMinecraft();
-                        if (wmc != null) {
-                            wmc.addScheduledTask(() -> {
-                                if (sidCheck == null || !sidCheck.equals(activeSessionId)) {
-                                    return;
-                                }
-                                String peerDisplay = getPeerHudName();
-                                Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + activeSessionVerb(welcomeMode)
-                                        + EnumChatFormatting.AQUA + peerDisplay + EnumChatFormatting.GREEN
-                                        + ". /" + activeCommandName(welcomeMode) + " stop to end.");
-                            });
-                        } else {
-                            Main.sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + activeSessionVerb(activeSessionMode)
-                                    + EnumChatFormatting.AQUA + getPeerHudName() + EnumChatFormatting.GREEN
-                                    + ". /" + activeCommandName(activeSessionMode) + " stop to end.");
-                        }
-                    }
-                }
-                int sslot = readRemoteInt(msg, "selectedSlot");
-                if (sslot == Integer.MIN_VALUE && msg.has("hud") && msg.get("hud").isJsonObject()) {
-                    sslot = readRemoteInt(msg.getAsJsonObject("hud"), "selectedSlot");
-                }
-                if (sslot != Integer.MIN_VALUE) {
-                    remoteSelectedHotbarSlot = Math.max(0, Math.min(8, sslot));
-                }
-                applyRemoteStatsFromMessage(msg);
-                if (msg.has("items") && msg.get("items").isJsonObject()) {
-                    applyRemoteItems(msg.getAsJsonObject("items"));
-                }
+            case "inv_peer":
+                applyParsedInvPeer(parseInvPeerMessage(msg, shareInvDebugToChat && !shareInvDebugLoggedThisSession));
                 break;
-            }
             default:
                 break;
         }
-    }
-
-    private static void applyRemoteItems(JsonObject itemsEl) {
-        if (itemsEl.has(ITEMS_EMBEDDED_SELECTED_SLOT) && itemsEl.get(ITEMS_EMBEDDED_SELECTED_SLOT).isJsonPrimitive()) {
-            try {
-                int emb = itemsEl.getAsJsonPrimitive(ITEMS_EMBEDDED_SELECTED_SLOT).getAsInt();
-                remoteSelectedHotbarSlot = Math.max(0, Math.min(8, emb));
-            } catch (Exception ignored) {}
-        }
-        ItemStack[] next = emptySlots();
-        for (Map.Entry<String, JsonElement> e : itemsEl.entrySet()) {
-            try {
-                if (ITEMS_EMBEDDED_SELECTED_SLOT.equals(e.getKey())) {
-                    continue;
-                }
-                int slot = Integer.parseInt(e.getKey());
-                if (slot < 0 || slot >= INV_SLOTS) {
-                    continue;
-                }
-                JsonArray a = e.getValue().getAsJsonArray();
-                int id = a.get(0).getAsInt();
-                int cnt = a.get(1).getAsInt();
-                int dmg = a.get(2).getAsInt();
-                Item it = Item.getItemById(id);
-                if (it != null && cnt > 0) {
-                    next[slot] = new ItemStack(it, cnt, dmg);
-                }
-            } catch (Exception ignored) {}
-        }
-        remoteSlots = next;
     }
 
 }

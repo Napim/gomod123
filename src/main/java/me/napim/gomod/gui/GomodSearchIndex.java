@@ -592,6 +592,10 @@ public final class GomodSearchIndex {
         }
         addSub("Blitz #rekt hitbox", "Fixes", "blitz rekt hologram armor stand hitbox rod hit obstruction",
                 g -> new FixesSettingsGUI(misc(g)), 9, FixesSettingsGUI.class);
+        if (me.napim.gomod.features.GomodFixes.isBlitzPregameViewAvailable()) {
+            addSub("Blitz pregame view", "Fixes", "blitz pregame lobby arena view caelum offset buried",
+                    g -> new FixesSettingsGUI(misc(g)), 10, FixesSettingsGUI.class);
+        }
     }
 
     // ── Cage features ──────────────────────────────────────────────────────────
@@ -719,6 +723,8 @@ public final class GomodSearchIndex {
                 g -> new GomodMenuSettingsGUI(misc(g)), 10, GomodMenuSettingsGUI.class);
         addSub("Move while in gomod menus", "gomod Menu Settings", "move menu gomod",
                 g -> new GomodMenuSettingsGUI(misc(g)), 1, GomodMenuSettingsGUI.class);
+        addSub("Open gomod Menu keybind", "gomod Menu Settings", "open menu key shortcut rebind",
+                g -> new GomodMenuSettingsGUI(misc(g)), GomodMenuSettingsGUI.ID_ASSIGN_MENU_KEY, GomodMenuSettingsGUI.class);
         addSub("Move while in MC menus", "gomod Menu Settings", "move minecraft mc menu",
                 g -> new GomodMenuSettingsGUI(misc(g)), 4, GomodMenuSettingsGUI.class);
         if (me.napim.gomod.features.GomodFixes.isWeaveRuntime()) {

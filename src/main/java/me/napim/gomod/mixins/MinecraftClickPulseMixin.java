@@ -1,7 +1,9 @@
 package me.napim.gomod.mixins;
 
 import me.napim.gomod.features.ChestRouteManager;
+import me.napim.gomod.features.ChestRouteReplayHotbar;
 import me.napim.gomod.features.BlitzPregamePlayerToggle;
+import me.napim.gomod.features.BlitzPregameView;
 import me.napim.gomod.features.FakeBreak;
 import me.napim.gomod.features.ForcePigManager;
 import me.napim.gomod.features.GoparkyBlitzReactions;
@@ -21,6 +23,10 @@ public abstract class MinecraftClickPulseMixin {
     private void gomod$forcePigLeftClickPulse(CallbackInfo ci) {
         try {
             Minecraft mc = (Minecraft) (Object) this;
+            if (BlitzPregameView.handleEditLeftClick(mc)) {
+                ci.cancel();
+                return;
+            }
             // Add the command fallback while preserving vanilla's compass swing/attack.
             me.napim.gomod.features.UnbotheredTaunt.handleLeftClick(mc);
             if (GoparkyBlitzReactions.interceptGoparkyHit(mc)) {
@@ -31,6 +37,10 @@ public abstract class MinecraftClickPulseMixin {
             ForcePigManager.signalVanillaLeftClick();
             // Lunar: PlayerControllerMP may not see repeat attacks — match every vanilla clickMouse
             ForcePigManager.onLeftClickWorldInteractionAttempt();
+            if (ChestRouteReplayHotbar.tryHandleLeftClick(mc)) {
+                ci.cancel();
+                return;
+            }
             if (ChestRouteManager.tryLeftClickCheckpointInteraction(mc)) {
                 ci.cancel();
             }
@@ -47,6 +57,14 @@ public abstract class MinecraftClickPulseMixin {
             ChestRouteManager.signalVanillaRightClick();
             Minecraft mc = (Minecraft) (Object) this;
             if (BlitzPregamePlayerToggle.tryHandleRightClick(mc)) {
+                ci.cancel();
+                return;
+            }
+            if (ChestRouteReplayHotbar.tryHandleRightClick(mc)) {
+                ci.cancel();
+                return;
+            }
+            if (BlitzPregameView.handleEditRightClick(mc)) {
                 ci.cancel();
                 return;
             }
