@@ -72,12 +72,13 @@ Download the latest release for your loader from the [**Releases**](https://gith
 
 <br />
 
-1. Open **Lunar Client Launcher** → **Settings** → **Game** → **JVM Arguments**.
-2. Add the following argument (replace `YOUR_USERNAME` with your Windows username):
+1. Open **Lunar Client Launcher** → **Settings**, click the "**Advanced Mode**" shield icon to enabled extra Lunar Settings.
+2. Go to **Lunar Client Launcher** → **Settings** → **Game** → **JVM Arguments**.
+3. Add the following argument (replace `YOUR_USERNAME` with your Windows username):
    ```
    -javaagent:C:\Users\YOUR_USERNAME\.weave\weave-agent.jar
    ```
-3. Launch Lunar Client normally from its launcher and your Weave mods will load automatically.
+4. Launch Lunar Client normally from its launcher and your Weave mods will load automatically.
 
 <p align="center">
   <img src="docs/images/weave-jvm-args.jpg" alt="Lunar Client JVM Arguments Setup" width="720" />
