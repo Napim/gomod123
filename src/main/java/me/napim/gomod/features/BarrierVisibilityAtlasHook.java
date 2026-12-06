@@ -1,6 +1,7 @@
 package me.napim.gomod.features;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.resources.IResource;
@@ -9,10 +10,14 @@ import net.minecraftforge.client.event.TextureStitchEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
+import org.lwjgl.opengl.GL15;
+import org.lwjgl.opengl.GL21;
+import org.lwjgl.opengl.GLContext;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
@@ -33,11 +38,13 @@ public final class BarrierVisibilityAtlasHook {
 
     public static final ResourceLocation BARRIER_SPRITE = new ResourceLocation("minecraft", "blocks/barrier");
 
+    private static final int MAX_TICK_ATTEMPTS = 5;
     private static volatile TextureAtlasSprite barrierSprite;
     private static volatile String lastUploadError;
     /** False until {@link #applyStyleNow} succeeds with the current {@link ConfigManager} color/style. */
     private static volatile boolean savedStyleApplied;
     private static int applyRetryCooldownTicks;
+    private static int tickAttempts;
 
     private static final ConcurrentHashMap<String, BufferedImage> PNG_CACHE = new ConcurrentHashMap<String, BufferedImage>();
 
@@ -75,11 +82,12 @@ public final class BarrierVisibilityAtlasHook {
 
     /**
      * After config load / runtime bootstrap the block atlas may already be stitched without our hook.
-     * Retries on the client thread until {@link #applyStyleNow} succeeds.
+     * Reopens the retry window after a resource reload or settings change.
      */
     public static void invalidateSavedStyleApplication() {
         savedStyleApplied = false;
         applyRetryCooldownTicks = 0;
+        tickAttempts = 0;
     }
 
     public static void scheduleApplySavedStyle() {
@@ -88,7 +96,7 @@ public final class BarrierVisibilityAtlasHook {
     }
 
     public static void clientTickRetryApplyIfNeeded() {
-        if (savedStyleApplied) {
+        if (savedStyleApplied || tickAttempts >= MAX_TICK_ATTEMPTS) {
             return;
         }
         if (applyRetryCooldownTicks > 0) {
@@ -96,7 +104,8 @@ public final class BarrierVisibilityAtlasHook {
             return;
         }
         if (!tryApplySavedStyle()) {
-            applyRetryCooldownTicks = 10;
+            applyRetryCooldownTicks = 10 << tickAttempts;
+            tickAttempts++;
         }
     }
 
@@ -150,9 +159,7 @@ public final class BarrierVisibilityAtlasHook {
             if (map == null) {
                 return failed("getTextureMapBlocks() == null");
             }
-            TextureAtlasSprite s = (barrierSprite != null)
-                    ? barrierSprite
-                    : map.getAtlasSprite(BARRIER_SPRITE.toString());
+            TextureAtlasSprite s = map.getAtlasSprite(BARRIER_SPRITE.toString());
             if (s == null) {
                 return failed("atlas sprite not found");
             }
@@ -172,21 +179,36 @@ public final class BarrierVisibilityAtlasHook {
             base.getRGB(0, 0, w, h, mip0, 0, w);
             multiplyMip0AlphaByPercent(mip0, ConfigManager.getBarrierVisibilityOpacityPercent());
 
-            mc.getTextureManager().bindTexture(TextureMap.locationBlocksTexture);
+            // During the initial stitch, TextureManager may not have registered this atlas yet.
+            GlStateManager.bindTexture(map.getGlTextureId());
+            barrierSprite = s;
 
             int prevAlign = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
             int prevRowLength = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
-            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+            int prevUnpackBuffer = GLContext.getCapabilities().OpenGL21
+                    ? GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) : 0;
 
             try {
+                // The upload uses CPU memory. A bound unpack buffer makes GL interpret it as an offset.
+                if (prevUnpackBuffer != 0) {
+                    GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+                }
+                GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
                 int[] curPixels = mip0;
                 int curW = w;
                 int curH = h;
-                int mipLevels = Math.max(0, mc.gameSettings.mipmapLevels);
+                int mipLevels = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL);
                 int originX = s.getOriginX();
                 int originY = s.getOriginY();
 
                 for (int level = 0; level <= mipLevels; level++) {
+                    // The atlas can allocate fewer mip levels than the graphics setting requests.
+                    if (GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, level, GL11.GL_TEXTURE_WIDTH) == 0) {
+                        if (level == 0) {
+                            return failed("block atlas has no texture storage yet");
+                        }
+                        break;
+                    }
                     GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, curW);
                     uploadLevel(level, originX >> level, originY >> level, curW, curH, curPixels);
 
@@ -202,6 +224,9 @@ public final class BarrierVisibilityAtlasHook {
             } finally {
                 GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, prevAlign);
                 GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, prevRowLength);
+                if (prevUnpackBuffer != 0) {
+                    GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, prevUnpackBuffer);
+                }
             }
 
             int err = GL11.glGetError();
@@ -212,7 +237,6 @@ public final class BarrierVisibilityAtlasHook {
             savedStyleApplied = true;
             return true;
         } catch (Throwable t) {
-            savedStyleApplied = false;
             return failed("threw " + t);
         }
     }
@@ -309,7 +333,7 @@ public final class BarrierVisibilityAtlasHook {
     }
 
     /** OUTLINE → procedural with current config; FULL → load vanilla PNG. */
-    private static BufferedImage buildBaseImage(String style, int w, int h) {
+    private static BufferedImage buildBaseImage(String style, int w, int h) throws IOException {
         String id = BarrierVisibilityStyles.normalize(style);
         if (BarrierVisibilityStyles.OUTLINE.equals(id)) {
             return BarrierVisibilityStyles.generateOutline(
@@ -377,8 +401,12 @@ public final class BarrierVisibilityAtlasHook {
     }
 
     private static boolean failed(String reason) {
+        String previousError = lastUploadError;
         lastUploadError = reason;
-        log("applyStyleNow failed: " + reason);
+        savedStyleApplied = false;
+        if (!reason.equals(previousError)) {
+            log("applyStyleNow failed: " + reason);
+        }
         return false;
     }
 
@@ -400,7 +428,7 @@ public final class BarrierVisibilityAtlasHook {
                 + (lastUploadError != null && !lastUploadError.isEmpty());
     }
 
-    private static BufferedImage loadPngCached(ResourceLocation loc) {
+    private static BufferedImage loadPngCached(ResourceLocation loc) throws IOException {
         String key = loc.toString();
         BufferedImage hit = PNG_CACHE.get(key);
         if (hit != null) {
@@ -419,22 +447,11 @@ public final class BarrierVisibilityAtlasHook {
         }
     }
 
-    private static BufferedImage loadPngUncached(ResourceLocation loc) {
-        try {
-            Minecraft mc = Minecraft.getMinecraft();
-            IResource r = mc.getResourceManager().getResource(loc);
-            InputStream is = r.getInputStream();
-            try {
-                return ImageIO.read(is);
-            } finally {
-                try {
-                    is.close();
-                } catch (Throwable ignored) {
-                }
-            }
-        } catch (Throwable t) {
-            log("loadPng(" + loc + ") failed: " + t);
-            return null;
+    private static BufferedImage loadPngUncached(ResourceLocation loc) throws IOException {
+        Minecraft mc = Minecraft.getMinecraft();
+        IResource resource = mc.getResourceManager().getResource(loc);
+        try (InputStream stream = resource.getInputStream()) {
+            return ImageIO.read(stream);
         }
     }
 

@@ -287,9 +287,15 @@ public final class GomodCosmeticAppearance {
         Preview draft=preview;
         return draft!=null&&draft.id==id&&(owner==null||owner.equals(draft.owner))?draft.revision:0L;
     }
+
+    private static boolean canRenderLocalAppearance() {
+        return LunarOnlineStatus.isFullAccessRouteActive()
+                && LunarOnlineStatus.isFullAccessConnectedForRender();
+    }
+
     public static boolean mayHaveCustomAppearance(UUID owner) {
         if (owner == null || LunarFitAppearance.hasActiveModelContext()) {
-            return LunarOnlineStatus.isFullAccessPreferenceEnabled();
+            return canRenderLocalAppearance();
         }
         UUID local = account;
         if (local == null) {
@@ -297,8 +303,7 @@ public final class GomodCosmeticAppearance {
             local = account;
         }
         if (owner.equals(local)) {
-            return LunarOnlineStatus.isFullAccessPreferenceEnabled()
-                    && (preview != null || !savedValues().isEmpty());
+            return canRenderLocalAppearance() && (preview != null || !savedValues().isEmpty());
         }
         return !peers.isEmpty() && peers.containsKey(owner);
     }
@@ -327,7 +332,7 @@ public final class GomodCosmeticAppearance {
     }
 
     private static synchronized Values getLocalOrModel(UUID owner, long id) {
-        if (!LunarOnlineStatus.isFullAccessPreferenceEnabled()) return DEFAULT;
+        if (!canRenderLocalAppearance()) return DEFAULT;
         loadAccount();
         // Apply drafts to the exact Fit mannequin being edited, and to the local player
         // only when that Fit is currently active. The Locker detail mannequin can render

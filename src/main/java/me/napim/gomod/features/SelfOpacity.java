@@ -1375,7 +1375,7 @@ public final class SelfOpacity {
      */
     public static void onRenderEntitySimpleHead(Entity entity) {
         if (!shouldApplyToEntity(entity)) return;
-        if (shouldUseWeaveDirectPlayerRender(entity)) {
+        if (WEAVE_RUNTIME && shouldDeferDirectPlayerRender(entity)) {
             beginWeaveDirectPlayerRender(entity);
             return;
         }
@@ -1433,8 +1433,8 @@ public final class SelfOpacity {
         }
     }
 
-    private static boolean shouldUseWeaveDirectPlayerRender(Entity entity) {
-        if (!WEAVE_RUNTIME || flushingDeferred.get() || hasDeferredRender() || !shouldApplyToEntity(entity)) {
+    private static boolean shouldDeferDirectPlayerRender(Entity entity) {
+        if (flushingDeferred.get() || hasDeferredRender() || !shouldApplyToEntity(entity)) {
             return false;
         }
         try {
@@ -1447,21 +1447,18 @@ public final class SelfOpacity {
     }
 
     /**
-     * Weave fallback for clients whose rewritten RenderGlobal path does not hit our normal deferred redirect.
+     * Fallback for renderers such as Argentum that call RenderManager outside the vanilla entity loop.
      * Queue the local player and cancel this immediate draw; the later deferred flush keeps already-rendered
      * chests/entities visible through the transparent skin.
      */
-    public static Boolean runWeaveDirectTwoPassIfNeeded(
+    public static Boolean deferAtRenderManagerIfNeeded(
             net.minecraft.client.renderer.entity.RenderManager rm, Entity entity, float partialTicks) {
-        if (rm == null || entity == null || !shouldUseWeaveDirectPlayerRender(entity)
-                || weaveDirectTwoPassOuterCall.get()) {
+        if (rm == null || entity == null
+                || (!WEAVE_RUNTIME && !MountHeadDim.isInWorldRenderEntitiesPass())
+                || !shouldDeferDirectPlayerRender(entity) || weaveDirectTwoPassOuterCall.get()) {
             return null;
         }
-        try {
-            scheduleDeferred(entity, partialTicks);
-        } catch (Throwable t) {
-            System.err.println("[gomod] Weave self-opacity defer: " + t.getMessage());
-        }
+        scheduleDeferred(entity, partialTicks);
         return Boolean.FALSE;
     }
 

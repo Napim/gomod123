@@ -12,7 +12,7 @@ group = "me.napim"
 
 val gomodVersion = Properties().run {
     rootProject.file("../src/main/resources/gomod.version.properties").inputStream().use { load(it) }
-    getProperty("version", "1.0.2").trim()
+    getProperty("version", "1.0.3").trim()
 }
 version = gomodVersion
 

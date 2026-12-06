@@ -33,6 +33,7 @@ public abstract class MinecraftRunTickFeaturesMixin {
 
     private boolean gomod$perspectiveWasDown;
     @Unique private long gomod$tabDisplayUpdateStart;
+    @Unique private GuiScreen gomod$screenBeforePauseMenu;
 
     /** Lunar can refresh a cached HUD less often than it renders frames; count the outer game loop. */
     @Inject(method = {"runGameLoop", "func_71411_J"}, at = @At("HEAD"), require = 0)
@@ -59,10 +60,17 @@ public abstract class MinecraftRunTickFeaturesMixin {
         }
     }
 
-    /** The ESC entry point identifies pause screens even when a client replaces vanilla's menu class and labels. */
+    @Inject(method = {"displayInGameMenu"}, at = @At("HEAD"), require = 0)
+    private void gomod$captureScreenBeforePauseMenu(CallbackInfo ci) {
+        gomod$screenBeforePauseMenu = ((Minecraft) (Object) this).currentScreen;
+    }
+
+    /** Track actual pause-menu transitions even when a client replaces vanilla's menu class and labels. */
     @Inject(method = {"displayInGameMenu"}, at = @At("RETURN"), require = 0)
-    private void gomod$markEscapeOpenedPauseScreen(CallbackInfo ci) {
-        PauseMenuButtonFallback.markEscapeOpenedScreen((Minecraft) (Object) this);
+    private void gomod$markOpenedPauseScreen(CallbackInfo ci) {
+        GuiScreen previous = gomod$screenBeforePauseMenu;
+        gomod$screenBeforePauseMenu = null;
+        PauseMenuButtonFallback.markOpenedPauseScreen(previous, ((Minecraft) (Object) this).currentScreen);
     }
 
     /** Screenshot keybind: rising edge arms a delayed share-row fallback when {@code ScreenShotHelper} hooks miss. */

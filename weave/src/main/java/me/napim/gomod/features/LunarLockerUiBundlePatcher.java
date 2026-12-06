@@ -1987,7 +1987,7 @@ public final class LunarLockerUiBundlePatcher {
         }
     }
 
-    private static String findChunkedSliderExport(Path file) {
+    static String findChunkedSliderExport(Path file) {
         final String source;
         try {
             source = readUtf8File(file);

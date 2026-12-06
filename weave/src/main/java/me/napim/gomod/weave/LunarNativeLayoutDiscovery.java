@@ -9,11 +9,21 @@ import org.objectweb.asm.tree.*;
 
 /** Derives data from installed native bytecode; never executes discovery candidates. */
 final class LunarNativeLayoutDiscovery {
+    static final String UNSUPPORTED_CONNECTION_FLOW="lunar-discovery-unsupported-connection-flow";
     private static final String PREFIX="com/moonsworth/lunar/client/";
     private static final String BUILDER="Lcom/lunarclient/websocket/handshake/v1/Handshake$Builder;";
     private LunarNativeLayoutDiscovery() {}
 
     static LunarCompatibilityManifest.Mapping discover(File file,String digest)throws IOException {
+        return scan(file,digest,true);
+    }
+
+    /** Reports a unique registry-shaped layout for review when fresh authentication cannot be verified. */
+    static LunarCompatibilityManifest.Mapping inspectForReview(File file,String digest)throws IOException {
+        return scan(file,digest,false);
+    }
+
+    private static LunarCompatibilityManifest.Mapping scan(File file,String digest,boolean requireFreshAuthentication)throws IOException {
         ClassNode service=null,manager=null;
         byte[] serviceBytes=null,managerBytes=null;
         Map<String,String> labels=null;
@@ -43,14 +53,14 @@ final class LunarNativeLayoutDiscovery {
                 }
                 if(assets) {
                     MethodNode singleton=singletonGetter(node);
-                    MethodNode reconnect=singleton==null?null:reconnectMethod(node);
+                    MethodNode reconnect=singleton==null?null:reconnectMethod(node,requireFreshAuthentication);
                     if(reconnect!=null) {
                         if(manager!=null)throw invalid("ambiguous-manager");
                         manager=node;managerBytes=bytes;getter=singleton;connect=reconnect;
                     }
                 }
             }
-            if(service==null||manager==null)throw invalid("unsupported-connection-flow");
+            if(service==null||manager==null)throw new IOException(UNSUPPORTED_CONNECTION_FLOW);
             String info=Type.getArgumentTypes(connect.desc)[0].getInternalName();
             JarEntry infoEntry=jar.getJarEntry(info+".class");
             if(infoEntry==null)throw invalid("missing-reconnect-info");
@@ -116,7 +126,7 @@ final class LunarNativeLayoutDiscovery {
         return found;
     }
 
-    private static MethodNode reconnectMethod(ClassNode node)throws IOException {
+    private static MethodNode reconnectMethod(ClassNode node,boolean requireFreshAuthentication)throws IOException {
         MethodNode found=null;
         for(MethodNode method:node.methods) {
             Type[] args=Type.getArgumentTypes(method.desc);
@@ -137,7 +147,7 @@ final class LunarNativeLayoutDiscovery {
                         Handle target=(Handle)value;
                         if(target.getOwner().equals(node.name)&&target.getDesc().equals("("+args[0].getDescriptor()+BUILDER+")V")) {
                             MethodNode body=find(node,target.getName(),target.getDesc());
-                            background=body!=null&&freshAuthenticationBranch(node,body);
+                            background=body!=null&&(!requireFreshAuthentication||freshAuthenticationBranch(node,body));
                         }
                     }
                 }
@@ -160,7 +170,10 @@ final class LunarNativeLayoutDiscovery {
                 MethodInsnNode call=(MethodInsnNode)branch;
                 if(!call.owner.equals(owner.name)||!call.desc.equals("("+BUILDER+")V"))continue;
                 MethodNode auth=find(owner,call.name,call.desc);
-                if(auth!=null&&hasText(auth,"GAME_WEBSOCKET")&&hasCall(auth,owner.name,"(Ljava/lang/String;Ljava/util/function/Consumer;)V")) {
+                // Lunar added a boolean argument to the native authentication request.
+                if(auth!=null&&hasText(auth,"GAME_WEBSOCKET")
+                        &&(hasCall(auth,owner.name,"(Ljava/lang/String;Ljava/util/function/Consumer;)V")
+                        ||hasCall(auth,owner.name,"(Ljava/lang/String;ZLjava/util/function/Consumer;)V"))) {
                     // The same manager must finish the native identity/Assets handshake.
                     for(AbstractInsnNode n:auth.instructions)if(n instanceof InvokeDynamicInsnNode) {
                         InvokeDynamicInsnNode lambda=(InvokeDynamicInsnNode)n;

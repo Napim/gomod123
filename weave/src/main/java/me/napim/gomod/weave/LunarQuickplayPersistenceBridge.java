@@ -91,15 +91,7 @@ public final class LunarQuickplayPersistenceBridge {
         if (mod == null || option == null || configFile == null || configSaveMethodName == null) {
             return false;
         }
-        Map<?, ?> keybinds = quickplayKeybindsByMod.get(mod);
-        if (keybinds == null || keybinds.isEmpty()) {
-            return false;
-        }
-        boolean matches;
-        synchronized (keybinds) {
-            matches = keybinds.containsValue(option);
-        }
-        if (!matches) return false;
+        if (!onModOptionDirty(false, mod, option)) return false;
 
         try {
             Method saveMethod = findZeroArgMethod(configFile.getClass(), configSaveMethodName);
@@ -111,6 +103,17 @@ public final class LunarQuickplayPersistenceBridge {
             System.err.println("[gomod] Failed to mark Quickplay keybind config dirty: "
                     + failure.getClass().getSimpleName() + ": " + failure.getMessage());
             return false;
+        }
+    }
+
+    /** Extends the native option membership check so Lunar can save the root mod itself. */
+    public static boolean onModOptionDirty(boolean nativeMember, Object mod, Object option) {
+        if (nativeMember) return true;
+        if (mod == null || option == null) return false;
+        Map<?, ?> keybinds = quickplayKeybindsByMod.get(mod);
+        if (keybinds == null) return false;
+        synchronized (keybinds) {
+            return keybinds.containsValue(option);
         }
     }
 

@@ -55,8 +55,6 @@ public final class ChestRouteReplayHotbar {
     private static EntityPlayerSP itemOwner;
     private static int ownedRoutesSlot = -1;
     private static int ownedEditorSlot = -1;
-    private static ItemStack displacedRoutesStack;
-    private static ItemStack displacedEditorStack;
     private static boolean activeReplay;
     private static boolean usePressConsumed;
     private static boolean attackPressConsumed;
@@ -72,7 +70,7 @@ public final class ChestRouteReplayHotbar {
             attackPressConsumed = false;
         }
 
-        if (mc == null || mc.thePlayer == null || mc.theWorld == null || !isReplayHotbarContext(mc)) {
+        if (!isReplayHotbarContext(mc)) {
             deactivate();
             return;
         }
@@ -93,28 +91,26 @@ public final class ChestRouteReplayHotbar {
 
         // Slot 2: Chest Routes viewer
         ItemStack currentRoutes = player.inventory.getStackInSlot(ROUTES_SLOT_INDEX);
-        if (ownedRoutesSlot == ROUTES_SLOT_INDEX || currentRoutes == null || isRoutesItem(currentRoutes)) {
-            if (ownedRoutesSlot != ROUTES_SLOT_INDEX) {
-                displacedRoutesStack = copyUnlessOurs(currentRoutes);
-                ownedRoutesSlot = ROUTES_SLOT_INDEX;
-            }
+        if (currentRoutes == null || isRoutesItem(currentRoutes)) {
+            ownedRoutesSlot = ROUTES_SLOT_INDEX;
             ItemStack desiredRoutes = makeRoutesItem(routesShown, detectedMap);
             if (!ItemStack.areItemStacksEqual(currentRoutes, desiredRoutes)) {
                 player.inventory.setInventorySlotContents(ROUTES_SLOT_INDEX, desiredRoutes);
             }
+        } else {
+            ownedRoutesSlot = -1;
         }
 
         // Slot 8: Route Editor
         ItemStack currentEditor = player.inventory.getStackInSlot(EDITOR_SLOT_INDEX);
-        if (ownedEditorSlot == EDITOR_SLOT_INDEX || currentEditor == null || isEditorItem(currentEditor)) {
-            if (ownedEditorSlot != EDITOR_SLOT_INDEX) {
-                displacedEditorStack = copyUnlessOurs(currentEditor);
-                ownedEditorSlot = EDITOR_SLOT_INDEX;
-            }
+        if (currentEditor == null || isEditorItem(currentEditor)) {
+            ownedEditorSlot = EDITOR_SLOT_INDEX;
             ItemStack desiredEditor = makeEditorItem(editOn, draftSize, detectedMap, editingPath);
             if (!ItemStack.areItemStacksEqual(currentEditor, desiredEditor)) {
                 player.inventory.setInventorySlotContents(EDITOR_SLOT_INDEX, desiredEditor);
             }
+        } else {
+            ownedEditorSlot = -1;
         }
     }
 
@@ -379,6 +375,7 @@ public final class ChestRouteReplayHotbar {
 
     private static boolean isReplayHotbarContext(Minecraft mc) {
         return mc != null && mc.thePlayer != null && mc.theWorld != null
+                && ConfigManager.isChestRoutesReplayHotbarEnabled()
                 && GameContext.isHypixelReplayWatching(mc);
     }
 
@@ -470,14 +467,6 @@ public final class ChestRouteReplayHotbar {
         return stack != null && stack.hasTagCompound() && stack.getTagCompound().getBoolean(EDITOR_MARKER);
     }
 
-    private static boolean isAnyOurItem(ItemStack stack) {
-        return isRoutesItem(stack) || isEditorItem(stack);
-    }
-
-    private static ItemStack copyUnlessOurs(ItemStack stack) {
-        return stack == null || isAnyOurItem(stack) ? null : stack.copy();
-    }
-
     private static void deactivate() {
         restoreAllOwnedSlots();
         activeReplay = false;
@@ -488,19 +477,15 @@ public final class ChestRouteReplayHotbar {
     private static void restoreAllOwnedSlots() {
         if (itemOwner != null && ownedRoutesSlot >= 0
                 && isRoutesItem(itemOwner.inventory.getStackInSlot(ownedRoutesSlot))) {
-            itemOwner.inventory.setInventorySlotContents(
-                    ownedRoutesSlot, displacedRoutesStack == null ? null : displacedRoutesStack.copy());
+            itemOwner.inventory.setInventorySlotContents(ownedRoutesSlot, null);
         }
         ownedRoutesSlot = -1;
-        displacedRoutesStack = null;
 
         if (itemOwner != null && ownedEditorSlot >= 0
                 && isEditorItem(itemOwner.inventory.getStackInSlot(ownedEditorSlot))) {
-            itemOwner.inventory.setInventorySlotContents(
-                    ownedEditorSlot, displacedEditorStack == null ? null : displacedEditorStack.copy());
+            itemOwner.inventory.setInventorySlotContents(ownedEditorSlot, null);
         }
         ownedEditorSlot = -1;
-        displacedEditorStack = null;
 
         itemOwner = null;
     }

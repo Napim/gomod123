@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -65,6 +66,8 @@ public final class LunarQuickplayPersistenceTransformTest {
                 byte[] patched = LunarQuickplayPersistenceTransform.transform(className, original);
                 if (patched == null) continue;
                 transformed.add(className);
+                assertNull("Second transform pass must be idempotent for " + className,
+                        LunarQuickplayPersistenceTransform.transform(className, patched));
 
                 new ClassReader(patched).accept(new ClassVisitor(Opcodes.ASM9) {
                     @Override
@@ -91,6 +94,75 @@ public final class LunarQuickplayPersistenceTransformTest {
                 2, transformed.size());
         assertTrue("Quickplay save method must call persistExtraQuickplayState", sawPersist[0]);
         assertTrue("SettingsManager recursive dirty check must call onModOptionDirty", sawDirtyHook[0]);
+    }
+
+    @Test
+    public void currentDirtyCheckUsesNativeWriterForQuickplayAndStandardOptions() throws Exception {
+        String className = CurrentSettingsManager.class.getName();
+        String internalName = className.replace('.', '/');
+        byte[] source;
+        try (InputStream input = getClass().getResourceAsStream("/" + internalName + ".class")) {
+            source = readAll(input);
+        }
+        byte[] patched = LunarQuickplayPersistenceTransform.transform(internalName, source);
+        assertNotNull(patched);
+        assertNull(LunarQuickplayPersistenceTransform.transform(internalName, patched));
+        ClassLoader loader = new ClassLoader(getClass().getClassLoader()) {
+            @Override
+            protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                if (!className.equals(name)) return super.loadClass(name, resolve);
+                Class<?> defined = defineClass(name, patched, 0, patched.length);
+                if (resolve) resolveClass(defined);
+                return defined;
+            }
+        };
+        Class<?> settingsClass = loader.loadClass(className);
+        Object settings = settingsClass.getDeclaredConstructor().newInstance();
+        Method check = settingsClass.getMethod("checkDirty", ModOptions.class, ModOptions.class,
+                Object.class, ConfigWriter.class);
+        ModOptions root = new ModOptions();
+        root.child = new ModOptions();
+        Object nativeOption = new Object();
+        root.child.options.add(nativeOption);
+        Object quickplayBind = new Object();
+        LunarQuickplayPersistenceBridge.registerQuickplayInstance(root, Collections.singletonMap("blitz", quickplayBind));
+        ConfigWriter config = new ConfigWriter();
+
+        assertFalse((Boolean) check.invoke(settings, root, root, new Object(), config));
+        assertEquals(0, config.writes);
+        assertTrue((Boolean) check.invoke(settings, root, root, quickplayBind, config));
+        assertSame(root, config.savedMod);
+        assertEquals(1, config.writes);
+        assertTrue((Boolean) check.invoke(settings, root, root, nativeOption, config));
+        assertSame(root, config.savedMod);
+        assertEquals(2, config.writes);
+    }
+
+    public static final class CurrentSettingsManager {
+        public final List<String> categories = java.util.Arrays.asList("controls", "general", "performance");
+
+        public boolean checkDirty(ModOptions root, ModOptions current, Object option, ConfigWriter config) {
+            if (current.options.contains(option)) {
+                config.write(root);
+                return true;
+            }
+            return current.child != null && checkDirty(root, current.child, option, config);
+        }
+    }
+
+    public static final class ModOptions {
+        public final Set<Object> options = new HashSet<>();
+        public ModOptions child;
+    }
+
+    public static final class ConfigWriter {
+        ModOptions savedMod;
+        int writes;
+
+        public void write(ModOptions mod) {
+            savedMod = mod;
+            writes++;
+        }
     }
 
     @Test

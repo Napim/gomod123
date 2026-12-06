@@ -49,19 +49,31 @@ public class RenderLivingLabelMixin {
             ci.cancel();
             return;
         }
-        NametagRenderState.begin("native-render-living-label");
         if (entity instanceof EntityLivingBase && !(entity instanceof EntityPlayer)
                 && MobNametags.shouldRenderMobNametag((EntityLivingBase) entity)) {
             MobNametags.markWorldMobNametagRendered((EntityLivingBase) entity);
         }
+    }
 
+    // Distance checks and other mods can skip the label before its draw starts.
+    @Inject(method = {"renderLivingLabel", "func_147906_a"},
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;pushMatrix()V",
+                    shift = At.Shift.AFTER), require = 0)
+    private void gomod$beginLivingLabelDraw(CallbackInfo ci) {
+        NametagRenderState.begin("native-render-living-label");
+    }
+
+    @Inject(method = {"renderLivingLabel", "func_147906_a"},
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;popMatrix()V",
+                    shift = At.Shift.AFTER), require = 0)
+    private void gomod$endLivingLabelDraw(CallbackInfo ci) {
+        NametagRenderState.end();
     }
 
     @Inject(method = {"renderLivingLabel", "func_147906_a"}, at = @At("TAIL"), require = 0)
     private void gomod$recordLivingLabelReturn(Entity entity, String str, double x, double y, double z,
             int maxDistance, CallbackInfo ci) {
         NametagRenderDebugCapture.recordLivingLabel("return", entity, str, x, y, z, maxDistance);
-        NametagRenderState.end();
     }
 
     @ModifyVariable(

@@ -18,6 +18,8 @@ public final class LunarCompanionAndConflictTransform {
         String pool = new String(bytes, StandardCharsets.ISO_8859_1);
         return pool.contains("bridge$getPosX")
                 || (pool.contains("java/util/List") && pool.contains("anyMatch"))
+                || (pool.contains("previewCosmetics") && pool.contains("java/util/List")
+                && pool.contains("removeIf") && pool.contains("forEach"))
                 || (pool.contains("lastBlockPos") && pool.contains("bridge$getBlockPos"))
                 || (pool.contains("LookAtTargetTask") && pool.contains("org/joml/Vector3d"))
                 || (pool.contains("COMPANION") && pool.contains("bridge$getUniqueID")
@@ -84,7 +86,8 @@ public final class LunarCompanionAndConflictTransform {
                 if ((method.access & Opcodes.ACC_STATIC) != 0 && p.length == 3 && p[0].getSort() == Type.OBJECT
                         && p[0].getInternalName().startsWith("com/moonsworth/lunar/")
                         && method.desc.endsWith(";Ljava/util/List;Z)Ljava/util/List;")
-                        && contains(method, "anyMatch") && contains(method, "forEach")) roots.add(method);
+                        && contains(method, "forEach")
+                        && (contains(method, "anyMatch") || isPreviewResolver(node, method))) roots.add(method);
             }
             if (roots.size() == 1) {
                 MethodNode root = roots.get(0); Set<MethodNode> reachable = new HashSet<MethodNode>(); visit(node, root, reachable);
@@ -117,10 +120,7 @@ public final class LunarCompanionAndConflictTransform {
             }
         }
         for(MethodNode method:node.methods){
-            boolean preview=false;
-            if(method.visibleAnnotations!=null)for(AnnotationNode annotation:method.visibleAnnotations)
-                if(annotation.desc.endsWith("/CallbackJS;")&&annotation.values!=null&&annotation.values.contains("previewCosmetics"))preview=true;
-            if(!preview||containsCall(method,"preservePreviewConflicts"))continue;
+            if(!isPreviewCallback(method)||containsCall(method,"preservePreviewConflicts"))continue;
             for(AbstractInsnNode insn:method.instructions.toArray())if(insn instanceof MethodInsnNode){
                 MethodInsnNode resolver=(MethodInsnNode)insn;
                 if(!resolver.owner.equals(node.name)||!resolver.desc.endsWith(";Ljava/util/List;Z)Ljava/util/List;"))continue;
@@ -145,6 +145,28 @@ public final class LunarCompanionAndConflictTransform {
                 + " goparkyMoveTargets=" + nativeMoveTargets + " goparkyLookTargets=" + nativeLookTargets
                 + " goparkyArrivalDistances=" + nativeArrivalDistances);
         return writer.toByteArray();
+    }
+
+    private static boolean isPreviewCallback(MethodNode method) {
+        if (method.visibleAnnotations == null) return false;
+        for (AnnotationNode annotation : method.visibleAnnotations) {
+            if (annotation.desc.endsWith("/CallbackJS;") && annotation.values != null
+                    && annotation.values.contains("previewCosmetics")) return true;
+        }
+        return false;
+    }
+
+    private static boolean isPreviewResolver(ClassNode node, MethodNode resolver) {
+        for (MethodNode method : node.methods) {
+            if (!isPreviewCallback(method)) continue;
+            for (AbstractInsnNode instruction : method.instructions) {
+                if (!(instruction instanceof MethodInsnNode)) continue;
+                MethodInsnNode call = (MethodInsnNode) instruction;
+                if (call.getOpcode() == Opcodes.INVOKESTATIC && node.name.equals(call.owner)
+                        && resolver.name.equals(call.name) && resolver.desc.equals(call.desc)) return true;
+            }
+        }
+        return false;
     }
 
     /**

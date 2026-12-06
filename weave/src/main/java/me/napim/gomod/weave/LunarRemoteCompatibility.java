@@ -29,7 +29,9 @@ public final class LunarRemoteCompatibility {
     private static long nativeSize,nativeModified,nextFetchMs;
     private static LunarCompatibilityManifest.Registry latest,working,desired,trial;
     private static volatile LunarCompatibilityManifest.Mapping localMapping;
+    private static volatile LunarCompatibilityManifest.Mapping reviewMapping;
     private static boolean localDiscoveryAttempted,localConfirmed;
+    private static boolean reviewScanAttempted;
     private static long nextLocalDiscoveryMs;
     private static volatile String localDiscoveryFailure="";
     private static final Map<String,NativeArtifactScan> nativeArtifactScans=new HashMap<String,NativeArtifactScan>();
@@ -60,14 +62,25 @@ public final class LunarRemoteCompatibility {
     /** Only already-computed metadata; never reads a JAR or contacts the relay on the usage thread. */
     public static JsonObject usageSnapshot() {
         JsonObject result=new JsonObject();
-        result.addProperty("compatibilityState",state);
-        if(nativeHash!=null)result.addProperty("nativeSha256",nativeHash);
+        String currentState=state, currentHash=nativeHash;
+        long selectedRevision=mappingRevision;
+        LunarCompatibilityManifest.Mapping local=localMapping;
+        result.addProperty("compatibilityState",currentState);
+        if(currentHash!=null)result.addProperty("nativeSha256",currentHash);
         result.addProperty("registryRevision",registryRevision);
-        result.addProperty("mappingRevision",mappingRevision);
+        result.addProperty("mappingRevision",selectedRevision);
         if(!mappingId.isEmpty())result.addProperty("mappingId",mappingId);
         if(!lastFailure.isEmpty())result.addProperty("compatibilityFailure",lastFailure);
-        result.addProperty("compatibilitySource",mappingRevision>0L?"signed-registry":localMapping!=null?"local-structure":"bundled");
+        result.addProperty("compatibilitySource",selectedRevision>0L?"signed-registry":local!=null?"local-structure":"bundled");
         if(!localDiscoveryFailure.isEmpty())result.addProperty("nativeDiscoveryFailure",localDiscoveryFailure);
+        LunarCompatibilityManifest.Mapping candidate=local!=null?local:reviewMapping;
+        if(candidate!=null&&candidate.lunarSha256.equals(currentHash)&&selectedRevision==0L
+                &&!"disabled".equals(currentState)&&!"native-artifact-changed-relaunch-required".equals(currentState)) {
+            JsonObject report=new JsonObject();
+            report.addProperty("source",local!=null?"local-discovery":"review-only");
+            report.add("mapping",candidate.toJson());
+            result.add("mappingCandidate",report);
+        }
         return result;
     }
     public static String getCompatibilityWaitMessage() {
@@ -114,8 +127,19 @@ public final class LunarRemoteCompatibility {
                         "native="+nativeHash+" source=local-structure endpointLabels=verified reconnectFlow=verified");
             }catch(IOException unsupported) {
                 nextLocalDiscoveryMs=System.currentTimeMillis()+60_000L;
-                localDiscoveryFailure=unsupported.getMessage();
+                String reason=unsupported.getMessage();
+                localDiscoveryFailure=reason!=null&&reason.matches("lunar-(discovery|compatibility)-[a-z0-9-]{1,64}")
+                        ?reason:"lunar-discovery-read-failed";
                 LunarConnectionDiagnostics.record("lunar.compatibility_discovery_deferred","reason="+localDiscoveryFailure);
+                if(!reviewScanAttempted&&LunarNativeLayoutDiscovery.UNSUPPORTED_CONNECTION_FLOW.equals(reason)&&unchanged()) {
+                    reviewScanAttempted=true;
+                    try {
+                        LunarCompatibilityManifest.Mapping candidate=LunarNativeLayoutDiscovery.inspectForReview(nativeJar,nativeHash);
+                        if(unchanged())reviewMapping=candidate;
+                    }catch(IOException|RuntimeException unavailable) {
+                        // Keep the failure reason when inspection cannot identify one layout.
+                    }
+                }
             }
         }
         if(localMapping!=null&&(desired==null||desired.forBuild(nativeHash)==null))applyLocalCompatibility();

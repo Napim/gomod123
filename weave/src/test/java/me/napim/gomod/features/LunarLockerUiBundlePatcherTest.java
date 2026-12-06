@@ -5,6 +5,7 @@ import org.junit.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -12,6 +13,7 @@ import java.nio.file.Paths;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 public class LunarLockerUiBundlePatcherTest {
 
@@ -193,32 +195,37 @@ public class LunarLockerUiBundlePatcherTest {
     @Test
     public void transformsInstalledChunkedLunarCachesWithoutErrors() throws Exception {
         String userHome = System.getProperty("user.home");
-        if (userHome == null || userHome.trim().isEmpty()) {
-            return;
-        }
+        assumeTrue("No user home for Lunar UI cache checks", userHome != null && !userHome.trim().isEmpty());
         Path uiDir = Paths.get(userHome, ".lunarclient", "ui");
-        if (!Files.isDirectory(uiDir)) {
-            return;
-        }
+        assumeTrue("No Lunar UI cache directory", Files.isDirectory(uiDir));
         String fragment = readChunkedFragment();
         String extrasFragment = readChunkedExtrasFragment();
         String badgeStudioFragment = readChunkedBadgeStudioFragment();
         String nametagLogoColorFragment = readResource("/gomod/lunar-nametag-logo-color-chunked-ui-fragment.js");
-        String[] hashes = new String[] {
-                "43eb053f79d6a7ea3aff09c8c8177173017cdcb3",
-                "85deb607f28f24769b366c6316f3142f0141703d",
-                "edbf85150d81c6279048b0824cd57044cee22d71",
-                "b593beb940d7d1d4e17d718fc1b35524ba7fb760"
-        };
+        try (DirectoryStream<Path> caches = Files.newDirectoryStream(uiDir, Files::isDirectory)) {
+            assumeTrue("No complete chunked Lunar UI cache",
+                    transformsChunkedLunarCaches(caches, fragment, extrasFragment, badgeStudioFragment,
+                            nametagLogoColorFragment) > 0);
+        }
+    }
+
+    private int transformsChunkedLunarCaches(Iterable<Path> caches, String fragment, String extrasFragment,
+            String badgeStudioFragment, String nametagLogoColorFragment) throws Exception {
         int checked = 0;
-        for (String hash : hashes) {
-            Path staticDir = uiDir.resolve(hash).resolve("static");
+        for (Path cache : caches) {
+            Path staticDir = cache.resolve("static");
             Path index5 = staticDir.resolve("index5.js");
             Path slider = staticDir.resolve("color-picker-option.js");
+            Path indexJs = staticDir.resolve("index.js");
             Path windowBase = staticDir.resolve("window-base.js");
-            if (!Files.isRegularFile(index5) || !Files.isRegularFile(slider) || !Files.isRegularFile(windowBase)) {
+            if (!Files.isRegularFile(index5) || !Files.isRegularFile(windowBase)) {
                 continue;
             }
+            if (LunarLockerUiBundlePatcher.findChunkedSliderExport(slider) == null) {
+                slider = indexJs;
+            }
+            assertTrue("No Locker slider export in " + cache.getFileName(),
+                    LunarLockerUiBundlePatcher.findChunkedSliderExport(slider) != null);
             String patchedIndex5 = LunarLockerUiBundlePatcher.transformChunkedNametagLogoColorIndex5(
                     LunarLockerUiBundlePatcher.transformChunkedBadgeStudioIndex5(
                             LunarLockerUiBundlePatcher.transformChunkedLockerExtrasIndex5(
@@ -263,12 +270,11 @@ public class LunarLockerUiBundlePatcherTest {
                     nametagLogoColorFragment));
 
             String patchedSlider = LunarLockerUiBundlePatcher.transformChunkedSliderFormatting(readUtf8(slider));
-            assertTrue(patchedSlider.contains("e.format?e.format("));
+            assertTrue(patchedSlider.matches("(?s).*=>[\\w$]+\\.format\\?[\\w$]+\\.format\\(.*"));
 
             String patchedScroll = LunarLockerUiBundlePatcher.transformChunkedCosmeticSettingsScroll(readUtf8(windowBase));
             assertTrue(patchedScroll.contains("overflowY:\"auto\""));
 
-            Path indexJs = staticDir.resolve("index.js");
             if (Files.isRegularFile(indexJs)) {
                 String homeQueueFragment = readResource("/gomod/lunar-home-queue-ui-fragment.js");
                 String patchedHome = LunarLockerUiBundlePatcher.transformHomeQueueIndex(
@@ -283,7 +289,7 @@ public class LunarLockerUiBundlePatcherTest {
             }
             checked++;
         }
-        assertTrue("Expected at least one chunked Lunar UI cache on disk", checked > 0);
+        return checked;
     }
 
     @Test

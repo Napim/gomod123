@@ -180,7 +180,7 @@ public final class MountHeadDim {
         worldRenderEntitiesDepth.set(Math.max(0, d));
     }
 
-    private static boolean isInWorldRenderEntitiesPass() {
+    static boolean isInWorldRenderEntitiesPass() {
         return worldRenderEntitiesDepth.get() > 0;
     }
 

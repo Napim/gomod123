@@ -15,10 +15,12 @@ import net.weavemc.loader.api.event.SubscribeEvent;
 import java.io.File;
 import java.io.FileWriter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -93,6 +95,7 @@ public final class BlitzSoloExtendedResults {
     private List<String> liveDeathmatchPlayers = Collections.emptyList();
     private BlitzStarMatchSummary.Snapshot starSnapshot = BlitzStarMatchSummary.snapshot();
     private final Set<String> topThreeNamesLower = new HashSet<String>();
+    private final IChatComponent[] topThreeResultRows = new IChatComponent[3];
     private int parsedTopThreePositions;
     private boolean emitted;
     private List<ResultPlayer> pendingRows;
@@ -182,19 +185,10 @@ public final class BlitzSoloExtendedResults {
         if (component == null) {
             return;
         }
-        String message = component.getUnformattedText();
+        String message = plainResultChatText(component.getUnformattedText());
         if (message == null) {
             return;
         }
-        // Some Hypixel chat components put legacy section-sign color codes in
-        // their literal text nodes. getUnformattedText() only removes component
-        // styles, so names otherwise arrive as e.g. "Josh\u00a7f" and fail the
-        // strict Minecraft-username parser.
-        String withoutLegacyCodes = EnumChatFormatting.getTextWithoutFormattingCodes(message);
-        if (withoutLegacyCodes != null) {
-            message = withoutLegacyCodes;
-        }
-        message = message.replaceAll("(?U)\\s+", " ").trim();
         long now = System.currentTimeMillis();
         if (isResultDivider(message)) {
             recentDividerAtMs = now;
@@ -276,8 +270,7 @@ public final class BlitzSoloExtendedResults {
                     new HashMap<String, String>(liveRemoteDisguiseNameSnapshot);
             resultDisguises.putAll(snapshotRemoteDisguiseNames(resultNames));
             remoteDisguiseNameSnapshot = resultDisguises;
-            topThreeNamesLower.clear();
-            parsedTopThreePositions = 0;
+            clearTopThreeResults();
             emitted = false;
             pendingRows = null;
             mapPlayerLineEmitted = true;
@@ -317,13 +310,14 @@ public final class BlitzSoloExtendedResults {
             // exact slot for our extra rows, and cancel the blank so 4th follows directly after 3rd.
             event.setCancelled(true);
             final List<ResultPlayer> rows = pendingRows;
+            final IChatComponent[] officialRows = topThreeResultRows.clone();
             pendingRows = null;
             Minecraft mc = Minecraft.getMinecraft();
             if (mc != null) {
                 mc.addScheduledTask(new Runnable() {
                     @Override
                     public void run() {
-                        printExtraRows(rows);
+                        printExtraRows(rows, officialRows);
                     }
                 });
             }
@@ -337,7 +331,9 @@ public final class BlitzSoloExtendedResults {
 
         String name = extractPlacementName(message.substring(placement.end()));
         if (name != null) {
-            parsedTopThreePositions |= 1 << (message.charAt(0) - '1');
+            int positionIndex = message.charAt(0) - '1';
+            parsedTopThreePositions |= 1 << positionIndex;
+            topThreeResultRows[positionIndex] = component.createCopy();
             addTopThreeNameAliases(name);
             rememberRemoteDisguiseName(name);
             // Hypixel's own top-three rows contain authoritative rank/name formatting.
@@ -525,8 +521,7 @@ public final class BlitzSoloExtendedResults {
                 continue;
             }
             addAllLower(emittedAliasesLower, aliases);
-            rows.add(new ResultPlayer(name, kills, formattedNameSnapshot.get(name.toLowerCase(Locale.ROOT)),
-                    findResultKit(name)));
+            rows.add(new ResultPlayer(name, kills, null, findResultKit(name)));
         }
         Collections.sort(rows, new Comparator<ResultPlayer>() {
             @Override
@@ -631,26 +626,84 @@ public final class BlitzSoloExtendedResults {
         }
     }
 
-    private void printExtraRows(List<ResultPlayer> rows) {
+    private List<String> formatExtraPlacementLines(List<ResultPlayer> rows, IChatComponent[] officialRows) {
+        if (rows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> officialNames = getDisplayedTopThreeNames(officialRows);
+        Map<String, ResultPlayer> displayedRows = new LinkedHashMap<String, ResultPlayer>();
+        for (ResultPlayer row : rows) {
+            String formattedName = formatDeathmatchPlayerName(row.name);
+            String displayName = extractPlacementName(plainResultChatText(formattedName));
+            if (displayName == null) {
+                displayName = row.name;
+            }
+            String displayKey = displayName.toLowerCase(Locale.ROOT);
+            if (officialNames.contains(displayKey)) {
+                continue;
+            }
+
+            // Rows arrive in kill order. An equally ranked replacement keeps this IGN's existing position.
+            ResultPlayer previous = displayedRows.get(displayKey);
+            if (previous == null || (row.kills == previous.kills
+                    && placementDetail(formattedName, displayName, row.kitName)
+                    > placementDetail(previous.formattedName, displayName, previous.kitName))) {
+                displayedRows.put(displayKey, new ResultPlayer(row.name, row.kills, formattedName, row.kitName));
+            }
+        }
+
+        List<String> lines = new ArrayList<String>(displayedRows.size());
+        int placement = 4;
+        for (ResultPlayer row : displayedRows.values()) {
+            lines.add(EnumChatFormatting.YELLOW.toString() + EnumChatFormatting.BOLD + ordinal(placement)
+                    + EnumChatFormatting.RESET + EnumChatFormatting.GRAY + " - "
+                    + row.formattedName
+                    + formatKitSuffix(row.kitName)
+                    + EnumChatFormatting.RESET + EnumChatFormatting.GRAY + " - "
+                    + row.kills + (row.kills == 1 ? " Kill" : " Kills"));
+            placement++;
+        }
+        return lines;
+    }
+
+    private static Set<String> getDisplayedTopThreeNames(IChatComponent[] officialRows) {
+        Set<String> names = new HashSet<String>();
+        for (IChatComponent original : officialRows) {
+            if (original == null) {
+                continue;
+            }
+            IChatComponent display = GomodPeerDisguiseDisplay.rewriteIncomingChat(
+                    LocalDisguise.rewriteIncomingChatComponentForDisplay(original));
+            String text = plainResultChatText(display.getUnformattedText());
+            if (text == null) {
+                continue;
+            }
+            Matcher placement = PLACEMENT_LINE.matcher(text);
+            String name = placement.find() ? extractPlacementName(text.substring(placement.end())) : null;
+            if (name != null) {
+                names.add(name.toLowerCase(Locale.ROOT));
+            }
+        }
+        return names;
+    }
+
+    private static int placementDetail(String formattedName, String displayName, String kitName) {
+        int kitDetail = kitName == null || kitName.isEmpty() ? 0 : 2;
+        return displayName.equalsIgnoreCase(plainResultChatText(formattedName)) ? kitDetail : kitDetail + 1;
+    }
+
+    private void printExtraRows(List<ResultPlayer> rows, IChatComponent[] officialRows) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.thePlayer == null) {
             return;
         }
-        int placement = 4;
         if (ConfigManager.isBlitzExtendedResultsMorePositionsEnabled()) {
-            for (ResultPlayer row : rows) {
-                String contents = EnumChatFormatting.YELLOW.toString() + EnumChatFormatting.BOLD + ordinal(placement)
-                        + EnumChatFormatting.RESET + EnumChatFormatting.GRAY + " - "
-                        + formatDeathmatchPlayerName(row.name)
-                        + formatKitSuffix(row.kitName)
-                        + EnumChatFormatting.RESET + EnumChatFormatting.GRAY + " - "
-                        + row.kills + (row.kills == 1 ? " Kill" : " Kills");
+            for (String contents : formatExtraPlacementLines(rows, officialRows)) {
                 // Hypixel's result card begins each centered row with a white spacing component, then applies the
                 // yellow/bold placement style.  Center in pixels, not character count, so coloured ranks still line up.
                 String line = EnumChatFormatting.WHITE + centeredLeadingSpaces(contents) + contents;
                 preserveDisguiseResultText(line);
                 mc.thePlayer.addChatMessage(new ChatComponentText(line));
-                placement++;
             }
         }
         boolean hasSupplementalSection = shouldPrintStarSummary() || shouldPrintDeathmatchPlayers()
@@ -1406,6 +1459,15 @@ public final class BlitzSoloExtendedResults {
         return token.matcher(plainText).find();
     }
 
+    private static String plainResultChatText(String text) {
+        if (text == null) {
+            return null;
+        }
+        // Literal legacy color codes can remain in getUnformattedText().
+        String plain = EnumChatFormatting.getTextWithoutFormattingCodes(text);
+        return (plain == null ? text : plain).replaceAll("(?U)\\s+", " ").trim();
+    }
+
     private static String extractPlacementName(String tail) {
         Matcher matcher = PLAYER_AFTER_DASH.matcher(tail);
         return matcher.lookingAt() ? matcher.group(1) : null;
@@ -1479,7 +1541,7 @@ public final class BlitzSoloExtendedResults {
         deathmatchPlayersSnapshot = Collections.emptyList();
         liveDeathmatchPlayers = Collections.emptyList();
         starSnapshot = BlitzStarMatchSummary.snapshot();
-        topThreeNamesLower.clear();
+        clearTopThreeResults();
         emitted = false;
         pendingRows = null;
         debugWriteAfterMs = 0L;
@@ -1514,6 +1576,12 @@ public final class BlitzSoloExtendedResults {
         matchDurationAddsCageCountdown = false;
     }
 
+    private void clearTopThreeResults() {
+        topThreeNamesLower.clear();
+        Arrays.fill(topThreeResultRows, null);
+        parsedTopThreePositions = 0;
+    }
+
     private void resetLiveDeathmatchTrackingForNewMatch() {
         // Fully retire the previous result card. Otherwise its ten-second timeout can
         // fire during this match and clear messageTrackingActive plus the new counts.
@@ -1522,7 +1590,7 @@ public final class BlitzSoloExtendedResults {
         formattedNameSnapshot = Collections.emptyMap();
         kitSnapshot = Collections.emptyMap();
         resultAnnouncedKits.clear();
-        topThreeNamesLower.clear();
+        clearTopThreeResults();
         emitted = false;
         pendingRows = null;
         debugWriteAfterMs = 0L;

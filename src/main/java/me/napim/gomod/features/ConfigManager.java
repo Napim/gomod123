@@ -810,6 +810,7 @@ public class ConfigManager {
     private static boolean playerCallerEnabled = true;
     private static int playerCallerKeyCode = 0;
     private static boolean chestRoutesRenderEnabled = false;
+    private static boolean chestRoutesReplayHotbarEnabled = true;
     private static int chestRoutesPlaceFeetKeyCode = 0;
     private static int chestRoutesToggleKeyCode = 0;
     private static int chestRoutesUndoKeyCode = 0;
@@ -2901,6 +2902,8 @@ public class ConfigManager {
         if (config.has("chestRoutesRenderEnabled")) {
             chestRoutesRenderEnabled = config.get("chestRoutesRenderEnabled").getAsBoolean();
         }
+        chestRoutesReplayHotbarEnabled = !config.has("chestRoutesReplayHotbarEnabled")
+                || config.get("chestRoutesReplayHotbarEnabled").getAsBoolean();
         if (config.has("chestRoutesPlaceFeetKeyCode")) {
             chestRoutesPlaceFeetKeyCode = config.get("chestRoutesPlaceFeetKeyCode").getAsInt();
         }
@@ -3836,6 +3839,7 @@ public class ConfigManager {
         config.addProperty("playerCallerEnabled", playerCallerEnabled);
         config.addProperty("playerCallerKeyCode", playerCallerKeyCode);
         config.addProperty("chestRoutesRenderEnabled", chestRoutesRenderEnabled);
+        config.addProperty("chestRoutesReplayHotbarEnabled", chestRoutesReplayHotbarEnabled);
         config.addProperty("chestRoutesPlaceFeetKeyCode", chestRoutesPlaceFeetKeyCode);
         config.addProperty("chestRoutesToggleKeyCode", chestRoutesToggleKeyCode);
         config.addProperty("chestRoutesUndoKeyCode", chestRoutesUndoKeyCode);
@@ -11423,6 +11427,16 @@ public class ConfigManager {
 
     public static void setChestRoutesRenderEnabled(boolean value) {
         chestRoutesRenderEnabled = value;
+        saveConfig();
+    }
+
+    public static boolean isChestRoutesReplayHotbarEnabled() {
+        if (!loaded) loadConfig();
+        return chestRoutesReplayHotbarEnabled;
+    }
+
+    public static void setChestRoutesReplayHotbarEnabled(boolean value) {
+        chestRoutesReplayHotbarEnabled = value;
         saveConfig();
     }
 

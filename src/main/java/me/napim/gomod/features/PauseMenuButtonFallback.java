@@ -2,6 +2,7 @@ package me.napim.gomod.features;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
+import net.minecraft.client.gui.GuiChat;
 import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
@@ -30,7 +31,7 @@ public class PauseMenuButtonFallback {
     private boolean buttonListFieldTried = false;
     private boolean lastLeftDown = false;
     private static long lastOpenMs = 0L;
-    private static WeakReference<GuiScreen> lastEscapeOpenedScreen = new WeakReference<GuiScreen>(null);
+    private static WeakReference<GuiScreen> lastOpenedPauseScreen = new WeakReference<GuiScreen>(null);
     private static GuiScreen activePauseMenuDrawScreen;
     private static boolean pauseMenuOverlayDrawn;
 
@@ -273,9 +274,11 @@ public class PauseMenuButtonFallback {
         GuiOpener.open("me.napim.gomod.gui.GomodGUI");
     }
 
-    /** Records the screen actually opened by Minecraft's ESC path, including client-replaced pause screens. */
-    public static void markEscapeOpenedScreen(Minecraft mc) {
-        lastEscapeOpenedScreen = new WeakReference<GuiScreen>(mc == null ? null : mc.currentScreen);
+    /** Focus loss can request a pause while another screen is already open. */
+    public static void markOpenedPauseScreen(GuiScreen previous, GuiScreen current) {
+        if (current != previous && current != null && !(current instanceof GuiChat)) {
+            lastOpenedPauseScreen = new WeakReference<GuiScreen>(current);
+        }
     }
 
     /** Marks a draw cycle so the GuiIngameMenu hook can cover custom draw methods without double-rendering. */
@@ -391,10 +394,10 @@ public class PauseMenuButtonFallback {
     }
 
     public static boolean isLikelyPauseMenuScreen(GuiScreen screen, List<GuiButton> buttons) {
-        if (screen == null) {
+        if (screen == null || screen instanceof GuiChat) {
             return false;
         }
-        if (lastEscapeOpenedScreen.get() == screen) {
+        if (lastOpenedPauseScreen.get() == screen) {
             return true;
         }
         if (screen instanceof GuiIngameMenu) {

@@ -100,6 +100,9 @@ public final class BarrierVisibility {
 
     public static void setEnabledWithRendererReload(boolean enabled) {
         ConfigManager.setBarrierVisibilityEnabled(enabled);
+        if (enabled) {
+            BarrierVisibilityAtlasHook.invalidateSavedStyleApplication();
+        }
         ensureClasspathPackInstalled();
         BarrierVisibilityModelFix.requestRecheck();
         BarrierVisibilityRangeTicker.invalidate();

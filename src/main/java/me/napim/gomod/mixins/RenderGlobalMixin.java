@@ -954,17 +954,18 @@ public abstract class RenderGlobalMixin implements GomodOutlineRenderBridge {
     // Fallback: tail after {@link #gomod$aRenderEntitiesTrailThenOrderedDeferredFlushes} (name prefix z- sorts later).
     @Inject(method = "renderEntities", at = @At("TAIL"))
     private void gomod$zRenderGlowPlayersTailFallback(Entity renderViewEntity, ICamera camera, float partialTicks, CallbackInfo ci) {
-        try {
-            if (this.theWorld != null) {
-                try {
-                    gomodDrawPlayerGlowOutlines(this.theWorld.getLoadedEntityList(), 0.0, 0.0, 0.0, camera, partialTicks);
-                } catch (Throwable t) { System.err.println("[gomod] Error in RenderGlobalMixin: " + t.getMessage()); }
-            }
-        } finally {
+        if (this.theWorld != null) {
             try {
-                MountHeadDim.endWorldRenderEntitiesPass();
-            } catch (Throwable ignored) {
-            }
+                gomodDrawPlayerGlowOutlines(this.theWorld.getLoadedEntityList(), 0.0, 0.0, 0.0, camera, partialTicks);
+            } catch (Throwable t) { System.err.println("[gomod] Error in RenderGlobalMixin: " + t.getMessage()); }
+        }
+    }
+
+    @Inject(method = "renderEntities", at = @At("RETURN"))
+    private void gomod$zzEndWorldEntitiesPass(Entity renderViewEntity, ICamera camera, float partialTicks, CallbackInfo ci) {
+        try {
+            MountHeadDim.endWorldRenderEntitiesPass();
+        } catch (Throwable ignored) {
         }
     }
 

@@ -317,7 +317,9 @@ public final class GomodPeerDisguiseDisplay {
         collectText(original, raw);
         VisibleText visible = new VisibleText(raw.toString());
         Matcher row = BLITZ_RESULT_PLACEMENT.matcher(visible.text);
-        if (!row.matches()) return original;
+        if (!row.matches() || BlitzSoloExtendedResults.isPreservedDisguiseResultTextExact(visible.text.trim())) {
+            return original;
+        }
         String sourceName = row.group(1);
         LocalDisguise.RemoteDisguiseProfile target =
                 RemoteDisguiseManager.getDisguiseTargetProfileForSourceName(sourceName);

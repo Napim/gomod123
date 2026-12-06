@@ -59,7 +59,6 @@ public final class PlayerRenderHotPathOptimizationTest {
         UUID peerId = UUID.randomUUID();
         assertFalse(GomodCosmeticAppearance.mayHaveCustomAppearance(unknown));
         assertSame(GomodCosmeticAppearance.DEFAULT, GomodCosmeticAppearance.get(unknown, 1234L));
-        assertTrue(GomodCosmeticAppearance.mayHaveCustomAppearance(null));
 
         JsonArray snapshot = new JsonArray();
         JsonObject row = new JsonObject();
@@ -88,19 +87,42 @@ public final class PlayerRenderHotPathOptimizationTest {
     }
 
     @Test
-    public void savedCosmeticAppearanceFollowsFullAccessPreference() throws Exception {
+    public void savedCosmeticAppearanceRequiresAnActiveFullAccessConnection() throws Exception {
         Field preference = LunarOnlineStatus.class.getDeclaredField("fullAccessPreferenceEnabled");
         preference.setAccessible(true);
+        Field route = LunarOnlineStatus.class.getDeclaredField("fullAccessRuntimeRouteEnabled");
+        route.setAccessible(true);
+        Field response = LunarOnlineStatus.class.getDeclaredField("fullAccessRenderResponseMs");
+        response.setAccessible(true);
         Field saved = GomodCosmeticAppearance.class.getDeclaredField("saved");
         saved.setAccessible(true);
         boolean oldPreference = preference.getBoolean(null);
+        boolean oldRoute = route.getBoolean(null);
+        long oldResponse = response.getLong(null);
         Object oldSaved = saved.get(null);
         long id = 5117L;
         GomodCosmeticAppearance.Values edited = new GomodCosmeticAppearance.Values(45, 1.25, 1.1);
         try {
             saved.set(null, Collections.singletonMap(id, edited));
             preference.setBoolean(null, true);
+            route.setBoolean(null, true);
+            response.setLong(null, System.currentTimeMillis());
             assertSame(edited, GomodCosmeticAppearance.get(null, id));
+            assertTrue(GomodCosmeticAppearance.mayHaveCustomAppearance(null));
+
+            response.setLong(null, 0L);
+            assertSame(GomodCosmeticAppearance.DEFAULT, GomodCosmeticAppearance.get(null, id));
+            assertFalse(GomodCosmeticAppearance.mayHaveCustomAppearance(null));
+
+            response.setLong(null, System.currentTimeMillis() - 180_000L);
+            assertSame(GomodCosmeticAppearance.DEFAULT, GomodCosmeticAppearance.get(null, id));
+
+            response.setLong(null, System.currentTimeMillis());
+            assertSame(edited, GomodCosmeticAppearance.get(null, id));
+
+            route.setBoolean(null, false);
+            assertSame(GomodCosmeticAppearance.DEFAULT, GomodCosmeticAppearance.get(null, id));
+            route.setBoolean(null, true);
 
             preference.setBoolean(null, false);
             assertSame(GomodCosmeticAppearance.DEFAULT, GomodCosmeticAppearance.get(null, id));
@@ -109,6 +131,8 @@ public final class PlayerRenderHotPathOptimizationTest {
             assertSame(edited, GomodCosmeticAppearance.get(null, id));
         } finally {
             preference.setBoolean(null, oldPreference);
+            route.setBoolean(null, oldRoute);
+            response.setLong(null, oldResponse);
             saved.set(null, oldSaved);
         }
     }

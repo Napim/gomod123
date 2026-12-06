@@ -3,6 +3,7 @@ package me.napim.gomod.weave;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
@@ -193,6 +194,10 @@ public final class LunarQuickplayPersistenceTransform {
             if ((method.access & Opcodes.ACC_STATIC) != 0 || alreadyCalls(method, "onModOptionDirty")) continue;
             if (!isRecursiveModDirtyCheck(node, method)) continue;
 
+            if (Type.getArgumentTypes(method.desc).length == 4) {
+                if (patchModOptionMembership(method)) return true;
+                continue;
+            }
             String configSaveMethod = findConfigFileSaveMethod(method);
             if (configSaveMethod == null) continue;
 
@@ -213,10 +218,55 @@ public final class LunarQuickplayPersistenceTransform {
         return false;
     }
 
+    private static boolean patchModOptionMembership(MethodNode method) {
+        Type[] args = Type.getArgumentTypes(method.desc);
+        if (!args[0].equals(args[1])) return false;
+        MethodInsnNode membership = null;
+        for (AbstractInsnNode insn : method.instructions) {
+            if (!(insn instanceof MethodInsnNode)) continue;
+            MethodInsnNode call = (MethodInsnNode) insn;
+            if (!"java/util/Set".equals(call.owner) || !"contains".equals(call.name)
+                    || !"(Ljava/lang/Object;)Z".equals(call.desc) || !loadsLocal(previousReal(call), 3)) continue;
+
+            // The true branch gives the root mod to the native config writer.
+            AbstractInsnNode branch = nextReal(call);
+            if (branch == null || branch.getOpcode() != Opcodes.IFEQ) continue;
+            AbstractInsnNode config = nextReal(branch);
+            AbstractInsnNode mod = nextReal(config);
+            AbstractInsnNode write = nextReal(mod);
+            if (!loadsLocal(config, 4) || !loadsLocal(mod, 1) || !(write instanceof MethodInsnNode)) continue;
+            MethodInsnNode writer = (MethodInsnNode) write;
+            if (writer.getOpcode() != Opcodes.INVOKEVIRTUAL || !args[3].getInternalName().equals(writer.owner)
+                    || !Type.getMethodDescriptor(Type.VOID_TYPE, args[0]).equals(writer.desc)) continue;
+            if (membership != null) return false;
+            membership = call;
+        }
+        if (membership == null) return false;
+
+        InsnList hook = new InsnList();
+        hook.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        hook.add(new VarInsnNode(Opcodes.ALOAD, 3));
+        hook.add(new MethodInsnNode(Opcodes.INVOKESTATIC, HELPER, "onModOptionDirty",
+                "(ZLjava/lang/Object;Ljava/lang/Object;)Z", false));
+        method.instructions.insert(membership, hook);
+        return true;
+    }
+
+    private static boolean loadsLocal(AbstractInsnNode insn, int slot) {
+        return insn instanceof VarInsnNode && insn.getOpcode() == Opcodes.ALOAD
+                && ((VarInsnNode) insn).var == slot;
+    }
+
+    private static AbstractInsnNode nextReal(AbstractInsnNode insn) {
+        AbstractInsnNode next = insn == null ? null : insn.getNext();
+        while (next != null && next.getOpcode() < 0) next = next.getNext();
+        return next;
+    }
+
     private static boolean isRecursiveModDirtyCheck(ClassNode node, MethodNode method) {
         if (!method.desc.endsWith(")Z") || !method.desc.startsWith("(L")) return false;
         int paramCount = countObjectParams(method.desc);
-        if (paramCount != 3) return false;
+        if (paramCount != 3 && paramCount != 4) return false;
         for (AbstractInsnNode insn : method.instructions.toArray()) {
             if (insn instanceof MethodInsnNode) {
                 MethodInsnNode call = (MethodInsnNode) insn;

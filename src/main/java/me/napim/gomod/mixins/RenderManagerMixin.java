@@ -135,7 +135,7 @@ public class RenderManagerMixin {
                 cir.cancel();
                 return;
             }
-            Boolean selfOpacity = SelfOpacity.runWeaveDirectTwoPassIfNeeded(
+            Boolean selfOpacity = SelfOpacity.deferAtRenderManagerIfNeeded(
                     (RenderManager) (Object) this, entityIn, partialTicks);
             if (selfOpacity != null) {
                 cir.setReturnValue(selfOpacity.booleanValue());

@@ -10,12 +10,13 @@ import net.minecraft.util.EnumChatFormatting;
 import org.lwjgl.input.Keyboard;
 
 /**
- * Chest routes settings: render toggle and editor/view keybinds.
+ * Chest routes rendering, replay items and editor/view keybinds.
  */
 public class ChestRoutesSettingsGUI extends GuiScreen implements GomodMenuKeyboardCaptureGuard {
 
     private static final int BUTTON_HEIGHT = 20;
     private static final int ROW = 26;
+    private static final int ROW_COUNT = 5;
     private static final int BTN_W = 120;
     private static final int LABEL_COLUMN_OFFSET = 200;
     private static final int RIGHT_COLUMN_OFFSET = 80;
@@ -28,12 +29,12 @@ public class ChestRoutesSettingsGUI extends GuiScreen implements GomodMenuKeyboa
 
     private final ChestRoutesMapsGUI parent;
     private GuiButton renderButton;
+    private GuiButton replayHotbarButton;
     private GuiButton feetKeyButton;
     private GuiButton toggleRenderKeyButton;
     private GuiButton undoKeyButton;
     private GuiButton backButton;
     private int labelX;
-    private int rowStartY;
     private int awaitingKeyTarget = AWAIT_NONE;
 
     public ChestRoutesSettingsGUI(ChestRoutesMapsGUI parent) {
@@ -48,20 +49,27 @@ public class ChestRoutesSettingsGUI extends GuiScreen implements GomodMenuKeyboa
         int sh = sr.getScaledHeight();
         int backY = GuiHeader.backButtonY(sh, BUTTON_HEIGHT);
         int titleBottom = GuiHeader.standardContentTopAfterSubtitle(fontRendererObj);
-        int stackH = 4 * ROW;
-        rowStartY = titleBottom + Math.max(8, (backY - MARGIN_ABOVE_BACK - titleBottom - stackH) / 2);
-        labelX = cx - LABEL_COLUMN_OFFSET;
-        int rightX = cx + RIGHT_COLUMN_OFFSET;
+        int availableHeight = backY - MARGIN_ABOVE_BACK - titleBottom;
+        int rowSpacing = Math.min(ROW, Math.max(BUTTON_HEIGHT, (availableHeight - BUTTON_HEIGHT) / (ROW_COUNT - 1)));
+        int stackHeight = BUTTON_HEIGHT + (ROW_COUNT - 1) * rowSpacing;
+        int rowStartY = titleBottom + Math.max(0, (availableHeight - stackHeight) / 2);
+        labelX = Math.max(8, cx - LABEL_COLUMN_OFFSET);
+        int rightX = Math.min(cx + RIGHT_COLUMN_OFFSET, sr.getScaledWidth() - BTN_W - 8);
 
         renderButton = new GuiButton(1, rightX, rowStartY, BTN_W, BUTTON_HEIGHT, getRenderButtonText());
-        feetKeyButton = new GuiButton(2, rightX, rowStartY + ROW, BTN_W, BUTTON_HEIGHT, getFeetKeyButtonText());
-        toggleRenderKeyButton = new GuiButton(4, rightX, rowStartY + ROW * 2, BTN_W, BUTTON_HEIGHT,
+        replayHotbarButton = new GuiButton(3, rightX, rowStartY + rowSpacing, BTN_W, BUTTON_HEIGHT,
+                getReplayHotbarButtonText());
+        feetKeyButton = new GuiButton(2, rightX, rowStartY + rowSpacing * 2, BTN_W, BUTTON_HEIGHT,
+                getFeetKeyButtonText());
+        toggleRenderKeyButton = new GuiButton(4, rightX, rowStartY + rowSpacing * 3, BTN_W, BUTTON_HEIGHT,
                 getToggleRenderKeyButtonText());
-        undoKeyButton = new GuiButton(5, rightX, rowStartY + ROW * 3, BTN_W, BUTTON_HEIGHT, getUndoKeyButtonText());
+        undoKeyButton = new GuiButton(5, rightX, rowStartY + rowSpacing * 4, BTN_W, BUTTON_HEIGHT,
+                getUndoKeyButtonText());
         backButton = new GuiButton(0, cx - 75, backY, 150, BUTTON_HEIGHT, EnumChatFormatting.GRAY + "Back");
 
         buttonList.clear();
         buttonList.add(renderButton);
+        buttonList.add(replayHotbarButton);
         buttonList.add(feetKeyButton);
         buttonList.add(toggleRenderKeyButton);
         buttonList.add(undoKeyButton);
@@ -76,14 +84,15 @@ public class ChestRoutesSettingsGUI extends GuiScreen implements GomodMenuKeyboa
         ScaledResolution sr = new ScaledResolution(mc);
         String title = EnumChatFormatting.AQUA + "" + EnumChatFormatting.BOLD + "Chest Routes Settings";
         GuiHeader.drawTitleCenteredWithShadow(fontRendererObj, title, sr.getScaledWidth(), GuiHeader.STANDARD_TITLE_Y, 0xFFFFFF);
-        String sub = EnumChatFormatting.GRAY + "Rendering and keybinds";
+        String sub = EnumChatFormatting.GRAY + "Rendering, replay, and keybinds";
         GuiHeader.drawTitleCenteredWithShadow(fontRendererObj, sub, sr.getScaledWidth(), GuiHeader.STANDARD_SUBTITLE_Y,
                 0xAAAAAA);
 
-        drawRowLabel("Chest routes rendering", rowStartY);
-        drawRowLabel("Place checkpoint at feet", rowStartY + ROW);
-        drawRowLabel("Toggle routes view", rowStartY + ROW * 2);
-        drawRowLabel("Undo draft key", rowStartY + ROW * 3);
+        drawRowLabel("Chest routes rendering", renderButton.yPosition);
+        drawRowLabel("Replay hotbar items", replayHotbarButton.yPosition);
+        drawRowLabel("Place checkpoint at feet", feetKeyButton.yPosition);
+        drawRowLabel("Toggle routes view", toggleRenderKeyButton.yPosition);
+        drawRowLabel("Undo draft key", undoKeyButton.yPosition);
 
         super.drawScreen(mouseX, mouseY, partialTicks);
     }
@@ -141,6 +150,13 @@ public class ChestRoutesSettingsGUI extends GuiScreen implements GomodMenuKeyboa
             refreshKeyButtonLabels();
             return;
         }
+        if (button.id == 3) {
+            awaitingKeyTarget = AWAIT_NONE;
+            refreshKeyButtonLabels();
+            ConfigManager.setChestRoutesReplayHotbarEnabled(!ConfigManager.isChestRoutesReplayHotbarEnabled());
+            replayHotbarButton.displayString = getReplayHotbarButtonText();
+            return;
+        }
         if (button.id == 4) {
             awaitingKeyTarget = (awaitingKeyTarget == AWAIT_TOGGLE_RENDER) ? AWAIT_NONE : AWAIT_TOGGLE_RENDER;
             refreshKeyButtonLabels();
@@ -184,6 +200,12 @@ public class ChestRoutesSettingsGUI extends GuiScreen implements GomodMenuKeyboa
 
     private String getRenderButtonText() {
         return ConfigManager.isChestRoutesRenderEnabled()
+                ? EnumChatFormatting.GREEN + "Enabled"
+                : EnumChatFormatting.RED + "Disabled";
+    }
+
+    private String getReplayHotbarButtonText() {
+        return ConfigManager.isChestRoutesReplayHotbarEnabled()
                 ? EnumChatFormatting.GREEN + "Enabled"
                 : EnumChatFormatting.RED + "Disabled";
     }
