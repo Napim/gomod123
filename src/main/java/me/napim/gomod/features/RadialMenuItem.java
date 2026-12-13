@@ -41,6 +41,7 @@ public class RadialMenuItem {
         {"TAB_KILLERS",        "Tab victims"},
         {"SELF_OPACITY",       "Self opacity"},
         {"BARRIER_VISIBILITY", "Barrier blocks"},
+        {"GLASS_VISIBILITY",   "Glass blocks"},
         {"MOB_DISGUISE_LAST",  "Mob Disguise"},
     };
 

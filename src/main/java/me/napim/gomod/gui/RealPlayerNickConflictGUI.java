@@ -57,6 +57,12 @@ public class RealPlayerNickConflictGUI extends GuiScreen {
                     return EnumChatFormatting.AQUA + "Name + " + shortName;
                 }
                 break;
+            case HYPIXEL_NICK:
+                if (!ref.isEmpty()) {
+                    String shortRef = ref.length() > 12 ? ref.substring(0, 9) + "..." : ref;
+                    return EnumChatFormatting.AQUA + "Name + " + shortRef;
+                }
+                break;
             default:
                 break;
         }
@@ -76,6 +82,11 @@ public class RealPlayerNickConflictGUI extends GuiScreen {
                     return EnumChatFormatting.DARK_GRAY + "Name + skin — that name offline with your chosen PNG.";
                 }
                 break;
+            case HYPIXEL_NICK:
+                if (!ref.isEmpty()) {
+                    return EnumChatFormatting.DARK_GRAY + "Name + skin — that name offline with Hypixel nick skin '" + ref + "'.";
+                }
+                break;
             default:
                 break;
         }
@@ -92,6 +103,10 @@ public class RealPlayerNickConflictGUI extends GuiScreen {
                 return this.pendingSkinRef.trim().isEmpty()
                         ? LocalDisguise.NickSkinMode.STEVE
                         : LocalDisguise.NickSkinMode.SKIN_FILE;
+            case HYPIXEL_NICK:
+                return this.pendingSkinRef.trim().isEmpty()
+                        ? LocalDisguise.NickSkinMode.STEVE
+                        : LocalDisguise.NickSkinMode.HYPIXEL_NICK;
             default:
                 return LocalDisguise.NickSkinMode.STEVE;
         }

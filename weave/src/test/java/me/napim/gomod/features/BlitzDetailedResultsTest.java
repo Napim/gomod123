@@ -84,6 +84,57 @@ public final class BlitzDetailedResultsTest {
                         Collections.singletonMap("sourceign", "\u00a76[MVP++] recapign \u00a76[BC]")));
     }
 
+    @Test
+    public void unrankedWinnerNickDoesNotInheritRealAccountRank() throws Exception {
+        HypixelTabStatsRankCache.ingestSnapshot("864kd", "MVP++", "DARK_RED", "AQUA");
+        try {
+            BlitzSoloExtendedResults results = new BlitzSoloExtendedResults();
+            Class<?> type = BlitzSoloExtendedResults.class;
+            field(type, "resultHeaderAtMs").setLong(results, System.currentTimeMillis());
+
+            Class<?> chatComponent = Class.forName("net.minecraft.util.IChatComponent");
+            Constructor<?> text = Class.forName("net.minecraft.util.ChatComponentText").getConstructor(String.class);
+            Constructor<?> chatPacket = Class.forName("net.minecraft.network.play.server.S02PacketChat")
+                    .getConstructor(chatComponent);
+            Class<?> receiveType = Class.forName("net.weavemc.loader.api.event.PacketEvent$Receive");
+            Constructor<?> receive = receiveType.getConstructor(Class.forName("net.minecraft.network.Packet"));
+            Method onChat = type.getMethod("onChat", receiveType);
+
+            onChat.invoke(results, receive.newInstance(
+                    chatPacket.newInstance(text.newInstance("Winner - MadLavaBoi (Baker X)"))));
+
+            @SuppressWarnings("unchecked")
+            Map<String, String> observed = (Map<String, String>) field(type, "observedFormattedNames").get(results);
+            observed.put("864kd", "\u00a7b[MVP\u00a74++\u00a7b] \u00a7b864KD\u00a7r");
+
+            Method formatPlayer = type.getDeclaredMethod("formatDeathmatchPlayerName", String.class);
+            formatPlayer.setAccessible(true);
+            String formatted = (String) formatPlayer.invoke(results, "MadLavaBoi");
+            assertEquals("MadLavaBoi", formatted.replaceAll("(?i)\u00a7[0-9A-FK-OR]", ""));
+        } finally {
+            HypixelTabStatsRankCache.ingestSnapshot("864kd", "Default", "", "");
+        }
+    }
+
+    @Test
+    public void dedupesLocalRealIgnAndNickInDeathmatchPlayers() {
+        List<String> deduped = BlitzSoloExtendedResults.dedupeDeathmatchPlayers(
+                Arrays.asList("864KD", "MadLavaBoi", "Metriz_"),
+                "864KD",
+                "MadLavaBoi",
+                (a, b) -> (a.equalsIgnoreCase("864KD") && b.equalsIgnoreCase("MadLavaBoi"))
+                        || (a.equalsIgnoreCase("MadLavaBoi") && b.equalsIgnoreCase("864KD")));
+        assertEquals(Arrays.asList("MadLavaBoi", "Metriz_"), deduped);
+
+        List<String> dedupedByAliasOnly = BlitzSoloExtendedResults.dedupeDeathmatchPlayers(
+                Arrays.asList("864KD", "MadLavaBoi", "Metriz_"),
+                "864KD",
+                null,
+                (a, b) -> (a.equalsIgnoreCase("864KD") && b.equalsIgnoreCase("MadLavaBoi"))
+                        || (a.equalsIgnoreCase("MadLavaBoi") && b.equalsIgnoreCase("864KD")));
+        assertEquals(Arrays.asList("MadLavaBoi", "Metriz_"), dedupedByAliasOnly);
+    }
+
     private static List<String> placements(String thirdPlaceName, Map<String, Integer> kills,
                                            Map<String, String> kits, Map<String, String> disguiseNames) throws Exception {
         BlitzSoloExtendedResults results = new BlitzSoloExtendedResults();

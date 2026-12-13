@@ -54,6 +54,7 @@ public final class LunarNametagCompatibility {
     }
     private static final Set<Integer> LUNAR_STACK_ENTITY_IDS = new HashSet<Integer>();
     private static final Set<Integer> LUNAR_KILLER_ENTITY_IDS = new HashSet<Integer>();
+    private static final Map<String, Object> NATIVE_KILLER_COMPONENTS = new java.util.HashMap<>();
     private static final Map<String, String> NATIVE_EVENT_DEBUG = new java.util.LinkedHashMap<String, String>();
     private static final Map<String, Long> NATIVE_EVENT_DEBUG_CAPTURE_TIMES = new java.util.HashMap<String, Long>();
     private static volatile long eventCalls;
@@ -331,6 +332,36 @@ public final class LunarNametagCompatibility {
 
     public static boolean isKillerHandledByLunarNametagStack(EntityPlayer player) {
         return player != null && LUNAR_KILLER_ENTITY_IDS.contains(Integer.valueOf(player.getEntityId()));
+    }
+
+    /** Adds the killer to the list Lunar selected for drawing, including its fallback rows. */
+    public static List<?> withKillerNametagRow(List<?> rows, Object entity) {
+        if (rows == null || !(entity instanceof EntityPlayer)
+                || !VisibleSpecs.isLiveSpectatorSettingsRuntimeActive()) return rows;
+        EntityPlayer player = (EntityPlayer) entity;
+        if (!SpectatorKillerNametagOverlay.shouldShowFor(player)) return rows;
+        String label = SpectatorKillerNametagOverlay.buildLabel(player);
+        if (label == null) return rows;
+        try {
+            Object component = NATIVE_KILLER_COMPONENTS.get(label);
+            if (component == null) {
+                component = deserializeLegacyComponent(label, entity.getClass().getClassLoader());
+                if (component == null) return rows;
+                if (NATIVE_KILLER_COMPONENTS.size() >= 128) NATIVE_KILLER_COMPONENTS.clear();
+                NATIVE_KILLER_COMPONENTS.put(label, component);
+            }
+            if (rows.contains(component)) {
+                LUNAR_KILLER_ENTITY_IDS.add(Integer.valueOf(player.getEntityId()));
+                return rows;
+            }
+            List<Object> withKiller = new ArrayList<>(rows);
+            withKiller.add(component);
+            LUNAR_KILLER_ENTITY_IDS.add(Integer.valueOf(player.getEntityId()));
+            return withKiller;
+        } catch (Exception | LinkageError unavailable) {
+            lastResult = "native killer row unavailable: " + unavailable.getClass().getSimpleName();
+            return rows;
+        }
     }
 
     /**

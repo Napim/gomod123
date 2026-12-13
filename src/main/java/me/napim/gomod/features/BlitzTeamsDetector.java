@@ -24,7 +24,7 @@ public final class BlitzTeamsDetector {
     private static boolean snapTeam;
     private static boolean snapTaunt;
     private static boolean snapCountdown;
-    /** TAB stats sorting must remain disabled through same-world Teams scoreboard transitions. */
+    /** Retain the Teams mode for TAB sorting when the sidebar changes within a match. */
     private static boolean teamsTabContext;
 
     private BlitzTeamsDetector() {

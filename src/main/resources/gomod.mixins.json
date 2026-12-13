@@ -70,6 +70,8 @@
     "WorldClientMixin",
     "WorldParticleMixin",
     "BlockBarrierMixin",
+    "BlockGlassMixin",
+    "BlockBreakableGlassVisibilityMixin",
     "BlockTntPreviewMixin",
     "TntPlacementPreviewBlockDispatcherMixin",
     "TntPlacementPreviewWorldRendererMixin",

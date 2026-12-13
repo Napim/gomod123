@@ -56,7 +56,8 @@ public abstract class MinecraftClickPulseMixin {
         try {
             ChestRouteManager.signalVanillaRightClick();
             Minecraft mc = (Minecraft) (Object) this;
-            if (BlitzPregamePlayerToggle.tryHandleRightClick(mc)) {
+            if (me.napim.gomod.features.SpectatorHotbar.tryHandleRightClick(mc)
+                    || BlitzPregamePlayerToggle.tryHandleRightClick(mc)) {
                 ci.cancel();
                 return;
             }

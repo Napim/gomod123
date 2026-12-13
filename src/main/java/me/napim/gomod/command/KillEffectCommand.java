@@ -1196,8 +1196,10 @@ public class KillEffectCommand extends Command {
             return snap;
         }
         try {
-            String url = "https://api.mojang.com/users/profiles/minecraft/" + lookup;
-            JsonObject mojang = makeRequest(url, true);
+            JsonObject mojang = makeRequest(me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(lookup), true);
+            if (mojang == null || !mojang.has("id") || mojang.get("id").isJsonNull()) {
+                mojang = makeRequest(me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(lookup), true);
+            }
             if (mojang != null && mojang.has("id") && !mojang.get("id").isJsonNull()) {
                 String id = mojang.get("id").getAsString();
                 if (id != null && !id.isEmpty()) {
@@ -1867,8 +1869,12 @@ public class KillEffectCommand extends Command {
                     }
                 } else {
                     me.napim.gomod.features.KillCounter.fetchGuildTag(statsLookup);
-                    String uuidUrl = "https://api.mojang.com/users/profiles/minecraft/" + statsLookup;
-                    JsonObject mojangResponse = makeRequest(uuidUrl, !notifyIfKnownBad);
+                    JsonObject mojangResponse = makeRequest(
+                            me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(statsLookup), !notifyIfKnownBad);
+                    if (mojangResponse == null || !mojangResponse.has("id")) {
+                        mojangResponse = makeRequest(
+                                me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(statsLookup), !notifyIfKnownBad);
+                    }
 
                     if (mojangResponse == null || !mojangResponse.has("id")) {
                         if (notifyIfKnownBad) {

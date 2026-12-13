@@ -179,7 +179,7 @@ public final class GoStatsRelayClient {
             case "openai_invalid_response": return "OpenAI returned an invalid response";
             case "openai_empty_response": return "OpenAI returned an empty response";
             case "invalid_relay_response": return "gomod relay needs an update to support gostats123";
-            case "question_required": return "Add a question after @gostats123";
+            case "question_required": return "Add a question after @gostats";
             case "relay_unavailable": return "gomod relay is unavailable";
             default:
                 if (code.startsWith("HTTP ")) return "gostats123 relay unavailable (" + code + ")";

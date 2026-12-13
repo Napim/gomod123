@@ -380,6 +380,7 @@ public final class LunarRelayWeaveBootstrap {
                         || LunarToggleSprintCompatibilityTransform.isLoadedTarget(loaded)
                         || LunarSidebarBackgroundTransform.TARGET.replace('/', '.').equals(loaded.getName())
                         || LunarMenuSearchFocusTransform.isLoadedTarget(loaded)
+                        || LunarEventBarTransform.isLoadedTarget(loaded)
                         || LunarHypixelBlitzStatsTransform.isLoadedTarget(loaded)
                         || LunarQuickplayPersistenceTransform.isLoadedTarget(loaded))
                         && instrumentation.isModifiableClass(loaded)) {
@@ -1391,6 +1392,9 @@ public final class LunarRelayWeaveBootstrap {
             if (className == null || classfileBuffer == null) {
                 return null;
             }
+
+            byte[] eventBar = LunarEventBarTransform.transform(className, classfileBuffer);
+            if (eventBar != null) return eventBar;
 
             if (LunarInventoryQolHotbarTransform.isTarget(className)) {
                 return LunarInventoryQolHotbarTransform.transform(className, classfileBuffer);

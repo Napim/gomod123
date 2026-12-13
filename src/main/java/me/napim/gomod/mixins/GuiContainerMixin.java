@@ -3,7 +3,9 @@ package me.napim.gomod.mixins;
 import me.napim.gomod.features.BlocksFinderWorldOpacityAtlasHook;
 import me.napim.gomod.features.BestArmorContainerRenderStrategy;
 import me.napim.gomod.features.BestArmorDisplay;
+import me.napim.gomod.features.ChestGifts;
 import me.napim.gomod.features.MixinStatus;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import me.napim.gomod.features.TooltipCaptureHooks;
 import me.napim.gomod.features.UselessItemOverlay;
 import me.napim.gomod.hooks.BestArmorGuiContainerDrawSlotHeadHook;
@@ -89,8 +91,17 @@ public abstract class GuiContainerMixin {
         ((GuiScreenInvoker) self).gomod$invokeRenderToolTip(stack, mouseX, mouseY);
     }
 
-    @Inject(method = "drawSlot", at = @At("HEAD"), require = 0)
+    @Inject(method = "isMouseOverSlot", at = @At("HEAD"), cancellable = true)
+    private void gomod$skipGiftHover(Slot slot, int x, int y, CallbackInfoReturnable<Boolean> cir) {
+        if (ChestGifts.shouldHide(inventorySlots, slot)) cir.setReturnValue(false);
+    }
+
+    @Inject(method = "drawSlot", at = @At("HEAD"), cancellable = true, require = 0)
     private void gomod$drawBestArmorDrawSlotHead(Slot slotIn, CallbackInfo ci) {
+        if (ChestGifts.shouldHide(inventorySlots, slotIn)) {
+            ci.cancel();
+            return;
+        }
         try {
             MixinStatus.guiContainerActive = true;
             // All slot tints are underlays: render them before vanilla draws the item icon. The bytecode hook is the

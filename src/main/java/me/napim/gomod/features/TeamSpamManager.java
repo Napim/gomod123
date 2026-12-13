@@ -721,7 +721,40 @@ public class TeamSpamManager {
      * {@link #REFRESH_API_ATTEMPTS} times. On persistent failure, appends a chat-ready line to {@code errorsOut} if
      * non-null, then continues (e.g. Hypixel still runs after Mojang failure).
      */
+    public static java.util.Map<String, String> prefetchCurrentUsernamesBatch(List<Player> targetPlayers) {
+        if (targetPlayers == null || targetPlayers.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        long now = System.currentTimeMillis();
+        List<String> uuidsToFetch = new ArrayList<String>();
+        for (Player player : targetPlayers) {
+            if (player == null) {
+                continue;
+            }
+            long lastProfileCheck = player.getLastMojangProfileCheckTimestamp();
+            if (lastProfileCheck > 0L && now - lastProfileCheck < MOJANG_PROFILE_CACHE_MS) {
+                continue;
+            }
+            String normalized = normalizeUuid(player.getUuid());
+            if (!normalized.isEmpty()) {
+                uuidsToFetch.add(normalized);
+            }
+        }
+        if (uuidsToFetch.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return me.napim.gomod.util.MojangProfileApi.fetchBatchProfilesByUuid(
+                uuidsToFetch, MOJANG_CONNECT_TIMEOUT_MS, MOJANG_READ_TIMEOUT_MS);
+    }
+
     public static void updatePlayerInfoInPlace(Player player, List<String> errorsOut) {
+        updatePlayerInfoInPlace(player, errorsOut, null);
+    }
+
+    public static void updatePlayerInfoInPlace(
+            Player player,
+            List<String> errorsOut,
+            Map<String, String> prefetchedNames) {
         if (!loaded) {
             loadPlayers();
         }
@@ -738,21 +771,31 @@ public class TeamSpamManager {
         long now = System.currentTimeMillis();
         boolean shouldCheckMojang = lastProfileCheck <= 0L || now - lastProfileCheck >= MOJANG_PROFILE_CACHE_MS;
         if (shouldCheckMojang) {
-            for (int i = 0; i < REFRESH_API_ATTEMPTS; i++) {
-                try {
-                    currentUsername = getCurrentUsername(uuid);
-                    mojangLast = null;
+            String normalizedUuid = normalizeUuid(uuid);
+            if (prefetchedNames != null && !normalizedUuid.isEmpty()) {
+                String batchName = prefetchedNames.get(normalizedUuid);
+                if (batchName != null && !batchName.trim().isEmpty()) {
+                    currentUsername = batchName.trim();
                     player.setLastMojangProfileCheckTimestamp(System.currentTimeMillis());
-                    break;
-                } catch (Exception e) {
-                    mojangLast = e;
-                    // A 429 is a shared service throttle, not a transient per-player error. The
-                    // request gate delays later players; retrying this same UUID would add load.
-                    if (e instanceof MojangRateLimitException) {
+                }
+            }
+            if (currentUsername == null) {
+                for (int i = 0; i < REFRESH_API_ATTEMPTS; i++) {
+                    try {
+                        currentUsername = getCurrentUsername(uuid);
+                        mojangLast = null;
+                        player.setLastMojangProfileCheckTimestamp(System.currentTimeMillis());
                         break;
-                    }
-                    if (i < REFRESH_API_ATTEMPTS - 1) {
-                        sleepRefreshRetryBackoff(i);
+                    } catch (Exception e) {
+                        mojangLast = e;
+                        // A 429 is a shared service throttle, not a transient per-player error. The
+                        // request gate delays later players; retrying this same UUID would add load.
+                        if (e instanceof MojangRateLimitException) {
+                            break;
+                        }
+                        if (i < REFRESH_API_ATTEMPTS - 1) {
+                            sleepRefreshRetryBackoff(i);
+                        }
                     }
                 }
             }
@@ -1043,34 +1086,58 @@ public class TeamSpamManager {
      * @return An array containing [correctUsername, uuid], or null if not found
      */
     private static String[] getPlayerData(String username) throws Exception {
-        URL url = new URL("https://api.mojang.com/users/profiles/minecraft/" + username);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("GET");
-        
-        if (conn.getResponseCode() == 403) {
-            throw new Exception("403 - Forbidden. API key may be missing or invalid.");
-        } else if (conn.getResponseCode() == 401) {
-            throw new Exception("401 - Unauthorized. API key is invalid.");
-        } else if (conn.getResponseCode() != 200) {
-            return null;
+        String[] urls = new String[] {
+                me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(username),
+                me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(username)
+        };
+        Exception lastAuthError = null;
+        for (int idx = 0; idx < urls.length; idx++) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(urls[idx]);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(MOJANG_CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(MOJANG_READ_TIMEOUT_MS);
+                int code = conn.getResponseCode();
+                if (code == 403) {
+                    lastAuthError = new Exception("403 - Forbidden. API key may be missing or invalid.");
+                    continue;
+                }
+                if (code == 401) {
+                    lastAuthError = new Exception("401 - Unauthorized. API key is invalid.");
+                    continue;
+                }
+                if (code == 204 || code == 404) {
+                    return null;
+                }
+                if (code != 200) {
+                    continue;
+                }
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
+                    StringBuilder response = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        response.append(line);
+                    }
+                    JsonObject jsonResponse = new JsonParser().parse(response.toString()).getAsJsonObject();
+                    if (jsonResponse.has("id") && jsonResponse.has("name")) {
+                        String uuid = jsonResponse.get("id").getAsString();
+                        String correctUsername = jsonResponse.get("name").getAsString();
+                        return new String[] { correctUsername, uuid };
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to next endpoint
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
         }
-        
-        BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-        StringBuilder response = new StringBuilder();
-        String line;
-        
-        while ((line = reader.readLine()) != null) {
-            response.append(line);
+        if (lastAuthError != null) {
+            throw lastAuthError;
         }
-        reader.close();
-        
-        JsonObject jsonResponse = new JsonParser().parse(response.toString()).getAsJsonObject();
-        if (jsonResponse.has("id") && jsonResponse.has("name")) {
-            String uuid = jsonResponse.get("id").getAsString();
-            String correctUsername = jsonResponse.get("name").getAsString();
-            return new String[] { correctUsername, uuid };
-        }
-        
         return null;
     }
     
@@ -1404,7 +1471,40 @@ public class TeamSpamManager {
         
         // Strip dashes from UUID if present (Mojang API requires undashed UUIDs)
         String undashedUuid = uuid.replace("-", "");
-        
+
+        // Primary: Mowojang (rate-limit-free, uncached session endpoint)
+        HttpURLConnection mowojangConn = null;
+        try {
+            URL mowojangUrl = new URL(me.napim.gomod.util.MojangProfileApi.mowojangSessionProfileUrl(undashedUuid));
+            mowojangConn = (HttpURLConnection) mowojangUrl.openConnection();
+            mowojangConn.setRequestMethod("GET");
+            mowojangConn.setConnectTimeout(MOJANG_CONNECT_TIMEOUT_MS);
+            mowojangConn.setReadTimeout(MOJANG_READ_TIMEOUT_MS);
+            int code = mowojangConn.getResponseCode();
+            if (code == 200) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(mowojangConn.getInputStream()))) {
+                    StringBuilder response = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        response.append(line);
+                    }
+                    JsonObject jsonResponse = new JsonParser().parse(response.toString()).getAsJsonObject();
+                    if (jsonResponse.has("name") && !jsonResponse.get("name").isJsonNull()) {
+                        return jsonResponse.get("name").getAsString();
+                    }
+                }
+            } else if (code == 204 || code == 404) {
+                return null;
+            }
+        } catch (Exception ignored) {
+            // Fall back to official Mojang sessionserver below
+        } finally {
+            if (mowojangConn != null) {
+                mowojangConn.disconnect();
+            }
+        }
+
+        // Fallback: official Mojang sessionserver (rate-limited)
         URL url = new URL(me.napim.gomod.util.MojangProfileApi.profileJsonUrl(undashedUuid));
         awaitMojangRequestSlot();
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -1522,12 +1622,27 @@ public class TeamSpamManager {
         int processed = 0;
         long windowStart = System.currentTimeMillis();
         List<Player> snapshot = getPlayersSnapshot();
+        List<String> batchUuids = new ArrayList<String>(snapshot.size());
+        for (Player p : snapshot) {
+            String normalized = normalizeUuid(p.getUuid());
+            if (!normalized.isEmpty()) {
+                batchUuids.add(normalized);
+            }
+        }
+        Map<String, String> prefetchedNames = me.napim.gomod.util.MojangProfileApi.fetchBatchProfilesByUuid(
+                batchUuids, MOJANG_CONNECT_TIMEOUT_MS, MOJANG_READ_TIMEOUT_MS);
         for (Player player : snapshot) {
             long iterationStartNs = System.nanoTime();
+            boolean usedFallbackRequest = false;
             try {
                 String uuid = player.getUuid();
                 String oldUsername = player.getUsername();
-                String currentUsername = getCurrentUsername(uuid);
+                String normalizedUuid = normalizeUuid(uuid);
+                String currentUsername = prefetchedNames.get(normalizedUuid);
+                if (currentUsername == null || currentUsername.isEmpty()) {
+                    usedFallbackRequest = true;
+                    currentUsername = getCurrentUsername(uuid);
+                }
                 
                 // Debug logging to trace what's happening
                 System.out.println("[TeamSpamManager] Checking " + oldUsername + " (" + uuid + ") -> " + currentUsername);
@@ -1551,22 +1666,26 @@ public class TeamSpamManager {
                 }
                 
                 checkedCount++;
-                processed++;
-                // Batch limit 300 requests per 5 minutes
-                if (processed % 300 == 0) {
-                    long elapsed = System.currentTimeMillis() - windowStart;
-                    long minWindow = 5 * 60 * 1000L; // 5 minutes
-                    if (elapsed < minWindow) {
-                        long sleepMs = minWindow - elapsed;
-                        try { Thread.sleep(sleepMs); } catch (InterruptedException ignored) {}
+                if (usedFallbackRequest) {
+                    processed++;
+                    // Batch limit 300 requests per 5 minutes for official fallback
+                    if (processed % 300 == 0) {
+                        long elapsed = System.currentTimeMillis() - windowStart;
+                        long minWindow = 5 * 60 * 1000L; // 5 minutes
+                        if (elapsed < minWindow) {
+                            long sleepMs = minWindow - elapsed;
+                            try { Thread.sleep(sleepMs); } catch (InterruptedException ignored) {}
+                        }
+                        windowStart = System.currentTimeMillis();
                     }
-                    windowStart = System.currentTimeMillis();
                 }
             } catch (Exception e) {
                 System.err.println("[TeamSpamManager] Error updating name for " + player.getUsername() + ": " + e.getMessage());
                 errorCount++;
             }
-            enforceRefreshPacing(iterationStartNs);
+            if (usedFallbackRequest) {
+                enforceRefreshPacing(iterationStartNs);
+            }
         }
         
         // Save the updated player data if any names changed

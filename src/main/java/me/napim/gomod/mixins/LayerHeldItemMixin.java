@@ -2,6 +2,7 @@ package me.napim.gomod.mixins;
 
 import me.napim.gomod.features.PeeEffectManager;
 import me.napim.gomod.features.GomodPeerPregameDye;
+import me.napim.gomod.features.SpectatorHotbar;
 import me.napim.gomod.util.OutlineRenderingHelper;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.entity.layers.LayerHeldItem;
@@ -28,7 +29,9 @@ public class LayerHeldItemMixin {
                     target = "Lnet/minecraft/entity/EntityLivingBase;getHeldItem()Lnet/minecraft/item/ItemStack;"),
             require = 0
     )
-    private ItemStack gomod$showPeerPregameDye(EntityLivingBase entity) {
+    private ItemStack gomod$showHeldItemOverride(EntityLivingBase entity) {
+        ItemStack spectatorIcon = SpectatorHotbar.heldIcon(entity);
+        if (spectatorIcon != null) return spectatorIcon;
         ItemStack peerDye = GomodPeerPregameDye.heldDyeFor(entity);
         return peerDye != null ? peerDye : entity.getHeldItem();
     }

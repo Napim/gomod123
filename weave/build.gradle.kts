@@ -12,7 +12,7 @@ group = "me.napim"
 
 val gomodVersion = Properties().run {
     rootProject.file("../src/main/resources/gomod.version.properties").inputStream().use { load(it) }
-    getProperty("version", "1.0.3").trim()
+    getProperty("version", "1.0.4").trim()
 }
 version = gomodVersion
 
@@ -185,6 +185,8 @@ sourceSets {
         }
     }
     test {
+        // Scoreboard fixtures use the same mapped Minecraft classes as the test runtime.
+        compileClasspath += configurations.compileClasspath.get()
         java {
             srcDir("../src/test/java")
         }

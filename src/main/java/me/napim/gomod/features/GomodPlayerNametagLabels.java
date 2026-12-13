@@ -1,9 +1,15 @@
 package me.napim.gomod.features;
 
 import me.napim.gomod.command.KillEffectCommand;
+import me.napim.gomod.mixins.NetworkPlayerInfoAccessor;
+import me.napim.gomod.util.GameContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.network.NetworkPlayerInfo;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.EnumChatFormatting;
+import net.minecraft.util.IChatComponent;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Shared nametag text for world badges and {@link me.napim.gomod.mixins.RenderPlayerMixin}.
@@ -180,13 +186,49 @@ public final class GomodPlayerNametagLabels {
         return out.toString();
     }
 
+    private static final Pattern SERVER_ROW = Pattern.compile(
+            "(?:\\[[^\\]]+\\]\\s*)*([A-Za-z0-9_]{3,16})(?:\\s+\\[[^\\]]+\\])*");
+
+    static String serverNick(String account, String profile, String display) {
+        if (profile != null && !account.equalsIgnoreCase(profile)) {
+            return profile.matches("[A-Za-z0-9_]{3,16}") ? profile : null;
+        }
+        if (display == null) return null;
+        Matcher row = SERVER_ROW.matcher(stripFormatting(display).trim());
+        return row.matches() && !account.equalsIgnoreCase(row.group(1)) ? row.group(1) : null;
+    }
+
+    static String localServerNick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || LocalDisguise.isEnabled()
+                || !GameContext.isOnHypixel(mc) || GameContext.isHypixelReplayWatching(mc)
+                || mc.getNetHandler() == null) return null;
+        NetworkPlayerInfo row = mc.getNetHandler().getPlayerInfo(mc.thePlayer.getUniqueID());
+        if (row == null) return null;
+        // getDisplayName() can expose GoMod's composed TAB line, including resolved account names.
+        IChatComponent raw = row instanceof NetworkPlayerInfoAccessor
+                ? ((NetworkPlayerInfoAccessor) row).gomod$getDisplayName() : null;
+        com.mojang.authlib.GameProfile profile = RemoteDisguiseManager.getSourceProfile(row);
+        return serverNick(mc.thePlayer.getName(), profile == null ? null : profile.getName(),
+                raw == null ? null : raw.getFormattedText());
+    }
+
+    static String localLabel(String label, String account, String nick) {
+        return GomodPeerDisguiseDisplay.replaceFormattedName(label, account, nick);
+    }
+
     public static String resolveDisplayedLabel(EntityPlayer ep) {
+        return resolveDisplayedLabel(ep, null);
+    }
+
+    public static String resolveDisplayedLabel(EntityPlayer ep, String originalLabel) {
         if (ep == null) {
             return "";
         }
-        String renderedName = "";
+        Minecraft mc = Minecraft.getMinecraft();
+        boolean local = mc != null && ep == mc.thePlayer;
+        String renderedName = local && originalLabel != null ? originalLabel : "";
         try {
-            if (ep.getDisplayName() != null) {
+            if (renderedName.isEmpty() && ep.getDisplayName() != null) {
                 String text = ep.getDisplayName().getFormattedText();
                 if (text != null) {
                     renderedName = text;
@@ -198,7 +240,9 @@ public final class GomodPlayerNametagLabels {
             renderedName = ep.getName();
         }
 
-        Minecraft mc = Minecraft.getMinecraft();
+        if (local) {
+            renderedName = localLabel(renderedName, ep.getName(), localServerNick(mc));
+        }
         try {
             if (LocalDisguise.isEnabled() && mc != null && ep == mc.thePlayer) {
                 renderedName = LocalDisguise.buildNametagDisplayName(renderedName, mc.thePlayer.getName());

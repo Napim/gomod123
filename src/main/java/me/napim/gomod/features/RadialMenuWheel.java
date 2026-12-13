@@ -196,7 +196,7 @@ public class RadialMenuWheel {
             case "BEST_ARMOR_PERCENTAGE": return "BestArmor percentage";
             case "PLAYER_TARGET":
             case "TEAMMATE_GLOW":
-            case "TEAMMATE_TRAIL": return "Teammate Tracker";
+            case "TEAMMATE_TRAIL": return "Teammate Settings";
             case "TEAM_SPAM":
             case "TEAM_SPAM_REFRESH": return "Teams Nick Finder";
             case "VISIBLE_SPECS": return "Spectator Settings";
@@ -215,7 +215,8 @@ public class RadialMenuWheel {
             case "CAGE_TRACERS": return "Cage tracers";
             case "HIDE_DATE_GAME_ID": return "Hide date & game ID";
             case "SELF_OPACITY": return "Self opacity settings";
-            case "BARRIER_VISIBILITY": return "Barrier visibility settings";
+            case "BARRIER_VISIBILITY": return "Block visibility settings";
+            case "GLASS_VISIBILITY": return "Glass visibility settings";
             case "ITEM_ESP": return "Useless item overlay";
             case "MOB_DISGUISE_LAST": return "Disguise";
             default: return null;
@@ -477,6 +478,10 @@ public class RadialMenuWheel {
             case "BARRIER_VISIBILITY":
                 BarrierVisibility.toggleWithRendererReload();
                 sendToggleMessage(mc, "Barrier blocks", ConfigManager.isBarrierVisibilityEnabled());
+                break;
+            case "GLASS_VISIBILITY":
+                BarrierVisibility.toggleGlassWithRendererReload();
+                sendToggleMessage(mc, "Glass blocks", ConfigManager.isGlassVisibilityEnabled());
                 break;
             case "CAGE_TRACERS":
                 PlayerTracers.toggleCagesAuto();
@@ -1071,6 +1076,7 @@ public class RadialMenuWheel {
         icons.put("HIDE_DATE_GAME_ID", new ItemStack(Items.stick));
         icons.put("SELF_OPACITY", new ItemStack(Items.armor_stand));
         icons.put("BARRIER_VISIBILITY", new ItemStack(Blocks.barrier));
+        icons.put("GLASS_VISIBILITY", new ItemStack(Blocks.glass));
         icons.put("CAGE_TRACERS", new ItemStack(Items.blaze_rod));
         icons.put("MOB_HEALTH", new ItemStack(Items.speckled_melon));
         icons.put("ITEM_ESP", new ItemStack(Items.ender_pearl));
@@ -1565,6 +1571,9 @@ public class RadialMenuWheel {
                 break;
             case "BARRIER_VISIBILITY":
                 on = ConfigManager.isBarrierVisibilityEnabled();
+                break;
+            case "GLASS_VISIBILITY":
+                on = ConfigManager.isGlassVisibilityEnabled();
                 break;
             case "TEAM_SPAM":
             case "TEAM_SPAM_REFRESH":

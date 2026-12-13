@@ -200,8 +200,8 @@ public class GoStatsGUI extends GuiScreen {
     private void showHelp() {
         String[] messages = new String[]{
                 EnumChatFormatting.BLUE + "=== gostats123 AI Help ===",
-                EnumChatFormatting.YELLOW + "Ask game questions by including @gostats123 in chat.",
-                EnumChatFormatting.WHITE + "Example: @gostats123 should I rush or wait?",
+                EnumChatFormatting.YELLOW + "Ask game questions by including @gostats in chat.",
+                EnumChatFormatting.WHITE + "Try \"@gostats should I rush or wait?\"",
                 EnumChatFormatting.WHITE + "Nearby player positions, health, and equipment can be included as game context.",
                 EnumChatFormatting.YELLOW + "Daily token usage resets at 00:00 UTC."
         };

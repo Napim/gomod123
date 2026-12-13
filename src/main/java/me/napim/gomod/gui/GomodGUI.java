@@ -191,7 +191,7 @@ public class GomodGUI extends GuiScreen implements GomodMenuKeyboardCaptureGuard
         
         // Teammate Tracker button
         GuiButton teammateTrackerButton = new GuiButton(12, rightColumnX, gridStartY + SPACING * 4, BUTTON_WIDTH, BUTTON_HEIGHT,
-                EnumChatFormatting.GREEN + "Teammate Tracker");
+                EnumChatFormatting.GREEN + "Teammate Settings");
         
         // Leaderboard button
         GuiButton leaderboardButton = new GuiButton(13, rightColumnX, gridStartY + SPACING * 5, BUTTON_WIDTH, BUTTON_HEIGHT,

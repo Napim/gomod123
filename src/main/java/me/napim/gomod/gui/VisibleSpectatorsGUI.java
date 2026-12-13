@@ -34,6 +34,8 @@ public class VisibleSpectatorsGUI extends GuiScreen {
     private GuiButton applyToReplaysButton;
     private GuiButton seeSpectatorsButton;
     private GuiButton forceGameChatsButton;
+    private GuiButton privacyButton, hotbarButton;
+    private boolean showPreview;
     private GuiButton backButton;
     private MountOpacitySlider opacitySlider;
     private GuiButton selectedButton;
@@ -58,30 +60,26 @@ public class VisibleSpectatorsGUI extends GuiScreen {
                 VisibleSpecs.PREVIEW_SPECTATOR_UUID, VisibleSpecs.PREVIEW_SPECTATOR_NAME);
 
         layoutBackY = GuiHeader.backButtonY(sh, BUTTON_HEIGHT);
-        int controlRows = 6;
-        int controlsHeight = ROW * (controlRows - 1) + BUTTON_HEIGHT;
-        int totalContentHeight = PREVIEW_BAND + 8 + controlsHeight;
-        int centerY = sh / 2;
-        layoutPreviewBaseY = Math.max(GuiHeader.STANDARD_SUBTITLE_Y + 4, centerY - totalContentHeight / 2);
-        layoutControlsStartY = layoutPreviewBaseY + PREVIEW_BAND + 8;
-        if (layoutControlsStartY + controlsHeight > layoutBackY - 8) {
-            int shift = layoutControlsStartY + controlsHeight - (layoutBackY - 8);
-            layoutPreviewBaseY = Math.max(GuiHeader.standardContentTopAfterTitle(mc.fontRendererObj),
-                    layoutPreviewBaseY - shift);
-            layoutControlsStartY = layoutPreviewBaseY + PREVIEW_BAND + 8;
-        }
+        int top = GuiHeader.standardContentTopAfterTitle(mc.fontRendererObj);
+        int available = layoutBackY - 5 - top;
+        int row = Math.max(BUTTON_HEIGHT, Math.min(ROW, (available - BUTTON_HEIGHT) / 6));
+        int controlsHeight = row * 6 + BUTTON_HEIGHT;
+        showPreview = available >= PREVIEW_BAND + 8 + controlsHeight;
+        int previewHeight = showPreview ? PREVIEW_BAND + 8 : 0;
+        layoutPreviewBaseY = top + Math.max(0, (available - controlsHeight - previewHeight) / 2);
+        layoutControlsStartY = layoutPreviewBaseY + previewHeight;
 
         nametagsButton = new GuiButton(3, cx - BUTTON_WIDTH / 2, layoutControlsStartY, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getNametagsText());
-        killerNametagButton = new GuiButton(4, cx - BUTTON_WIDTH / 2, layoutControlsStartY + ROW, BUTTON_WIDTH,
+        killerNametagButton = new GuiButton(4, cx - BUTTON_WIDTH / 2, layoutControlsStartY + row, BUTTON_WIDTH,
                 BUTTON_HEIGHT, getKillerNametagText());
-        opacitySlider = new MountOpacitySlider(2, cx - BUTTON_WIDTH / 2, layoutControlsStartY + ROW * 2, BUTTON_WIDTH,
+        opacitySlider = new MountOpacitySlider(2, cx - BUTTON_WIDTH / 2, layoutControlsStartY + row * 2, BUTTON_WIDTH,
                 "Spectator opacity:", VisibleSpecs.getOpacity());
-        applyToReplaysButton = new GuiButton(5, cx - BUTTON_WIDTH / 2, layoutControlsStartY + ROW * 3,
+        applyToReplaysButton = new GuiButton(5, cx - BUTTON_WIDTH / 2, layoutControlsStartY + row * 3,
                 BUTTON_WIDTH, BUTTON_HEIGHT, getApplyToReplaysText());
-        seeSpectatorsButton = new GuiButton(6, cx - BUTTON_WIDTH / 2, layoutControlsStartY + ROW * 4,
+        seeSpectatorsButton = new GuiButton(6, cx - BUTTON_WIDTH / 2, layoutControlsStartY + row * 4,
                 BUTTON_WIDTH, BUTTON_HEIGHT, getSeeSpectatorsText());
-        forceGameChatsButton = new GuiButton(7, cx - BUTTON_WIDTH / 2, layoutControlsStartY + ROW * 5,
+        forceGameChatsButton = new GuiButton(7, cx - BUTTON_WIDTH / 2, layoutControlsStartY + row * 5,
                 BUTTON_WIDTH, BUTTON_HEIGHT, getForceGameChatsText());
         backButton = new GuiButton(99, cx - BUTTON_WIDTH / 2, layoutBackY, BUTTON_WIDTH, BUTTON_HEIGHT,
                 EnumChatFormatting.GRAY + "Back to Menu");
@@ -93,7 +91,17 @@ public class VisibleSpectatorsGUI extends GuiScreen {
         buttonList.add(applyToReplaysButton);
         buttonList.add(seeSpectatorsButton);
         buttonList.add(forceGameChatsButton);
+        privacyButton = new GuiButton(8, cx - 110, layoutControlsStartY + row * 6, 116, BUTTON_HEIGHT, "");
+        hotbarButton = new GuiButton(9, cx + 10, layoutControlsStartY + row * 6, 100, BUTTON_HEIGHT, "Hotbar Settings");
+        refreshPrivacyButton();
+        buttonList.add(privacyButton);
+        buttonList.add(hotbarButton);
         buttonList.add(backButton);
+    }
+
+    private void refreshPrivacyButton() {
+        privacyButton.displayString = "Nick privacy: " + (ConfigManager.isSpectatorNickPrivacyEnabled()
+                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
     }
 
     @Override
@@ -162,15 +170,27 @@ public class VisibleSpectatorsGUI extends GuiScreen {
         String title = EnumChatFormatting.GRAY + "" + EnumChatFormatting.BOLD + "Spectator Settings";
         GuiHeader.drawTitleCenteredAtWithShadow(fontRendererObj, title, cx, GuiHeader.STANDARD_TITLE_Y, 0xFFFFFF);
 
-        drawPreview(cx);
+        if (showPreview) drawPreview(cx);
         super.drawScreen(mouseX, mouseY, partialTicks);
         MountPreviewHelper.refreshVisibleSpecsPreviewSkinIfNeeded(mc, previewPlayer);
-        drawPreviewNametags(cx);
+        if (showPreview) drawPreviewNametags(cx);
         GomodSearchHighlight.draw(buttonList, VisibleSpectatorsGUI.class);
         drawReplayApplyTooltip(mouseX, mouseY);
     }
 
     private void drawReplayApplyTooltip(int mouseX, int mouseY) {
+        if (privacyButton.isMouseOver()) {
+            drawHoveringText(Arrays.asList("While spectating with a Hypixel nick,",
+                    "receive relayed spectators and chat without sharing yours.",
+                    "Also blocks sharing if your identity is unavailable.",
+                    "Your settings while alive stay unchanged."), mouseX, mouseY);
+            return;
+        }
+        if (hotbarButton.isMouseOver()) {
+            drawHoveringText(Arrays.asList("Choose which GoMod items appear while spectating.",
+                    "Drag them to change their hotbar slots."), mouseX, mouseY);
+            return;
+        }
         if (isButtonHovered(applyToReplaysButton, mouseX, mouseY)) {
             drawHoveringText(Arrays.asList(
                     EnumChatFormatting.GRAY + "Applies " + EnumChatFormatting.YELLOW + "Spectator opacity"
@@ -240,6 +260,13 @@ public class VisibleSpectatorsGUI extends GuiScreen {
             case 7:
                 ForceGameChat.setEnabled(!ConfigManager.isForceGameChatsEnabled());
                 forceGameChatsButton.displayString = getForceGameChatsText();
+                break;
+            case 8:
+                ConfigManager.setSpectatorNickPrivacyEnabled(!ConfigManager.isSpectatorNickPrivacyEnabled());
+                refreshPrivacyButton();
+                break;
+            case 9:
+                mc.displayGuiScreen(new SpectatorHotbarSettingsGUI(this));
                 break;
             case 99:
                 mc.displayGuiScreen(parent);

@@ -67,9 +67,6 @@ public class LootCallSettingsGUI extends GuiScreen {
     @Override
     public void actionPerformed(GuiButton button) {
         if (button.id == 0) {
-            if (parent instanceof MiscellaneousGUI) {
-                ((MiscellaneousGUI) parent).refreshLootCallButtonLabel();
-            }
             mc.displayGuiScreen(parent);
             return;
         }

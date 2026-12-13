@@ -26,6 +26,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -95,6 +96,7 @@ public class ConfigManager {
         }
         loadedFromCorruptConfig = false;
         loaded = false;
+        killCounterAutoScanModeDirty = false;
         loadConfig();
         // An explicit profile/config import is a choice, unlike another client's stale exit save.
         if (!loadedFromCorruptConfig) {
@@ -106,6 +108,7 @@ public class ConfigManager {
     
     private static JsonObject config = new JsonObject();
     private static volatile boolean loaded = false;
+    private static File loadedConfigFile;
     /** Prevent config-backed identity helpers from recursively re-entering loadConfig during startup. */
     private static volatile boolean loading = false;
     /** True when startup encountered a malformed config file; prevents automatic saves from wiping the user's file. */
@@ -175,8 +178,8 @@ public class ConfigManager {
     private static int perspectiveAdvancedRenderDistanceBlocks = 0; // 0 = derive from vanilla chunks until adjusted
     private static boolean goStatsEnabled = false; // GoStats AI functionality
     private static boolean killCounterEnabled = true; // KillCounter main enable/disable
-    private static boolean killCounterAutoKeAll = true; // Legacy: auto /tabstats all when cages open
-    private static String killCounterAutoScanMode = "CAGES_OPEN"; // OFF | CAGES_OPEN | PLAYERS_JOIN
+    private static volatile KillCounter.AutoScanMode killCounterAutoScanMode = KillCounter.AutoScanMode.CAGES_OPEN;
+    private static boolean killCounterAutoScanModeDirty;
     private static boolean killCounterShowGuildTag = true; // Show guild tags in TAB stats
     private static volatile String killCounterBetterPlayerFormat = "OFF";
     private static boolean betterPlayerFormatDirty;
@@ -237,10 +240,12 @@ public class ConfigManager {
     private static int blitzPregameStatusSlot = 5;
     /** Last known Hypixel /status value (online, away, busy, offline) persisted across restarts. */
     private static String blitzPregameHypixelStatus = "online";
-    /** Shows the Blitz deathmatch Game End countdown on the Ender Dragon boss bar when time is low. */
+    /** Shows the next timed Blitz event on the boss bar. */
     private static boolean deathmatchTimerBossBarEnabled = true;
-    /** Remaining seconds threshold at which the Deathmatch Timer boss bar appears (5..60, default 30). */
+    private static boolean deathmatchTimerUseGameBar;
+    /** Blitz event bar threshold in seconds, or ALWAYS for the whole countdown. */
     private static int deathmatchTimerBossBarThresholdSeconds = 30;
+    private static volatile JsonObject deathmatchEventTimings = new JsonObject();
     private static int deathmatchTimerHudOffsetCenterX;
     private static final int DEFAULT_DEATHMATCH_TIMER_HUD_POS_Y = 59;
     private static int deathmatchTimerHudPosY = DEFAULT_DEATHMATCH_TIMER_HUD_POS_Y;
@@ -354,6 +359,9 @@ public class ConfigManager {
 	private static boolean playerTargetShowTauntInfo = true; // Show taunt usage info
 	private static boolean playerTargetTextShadow = true;
 	private static boolean playerTargetTeamInviteNotifierEnabled = true;
+	private static volatile boolean autoTeamInviteEnabled;
+	private static volatile boolean autoTeamInviteAcceptEveryone;
+	private static final Map<String, String> autoTeamInvitePlayers = new LinkedHashMap<>();
 	private static float playerTargetScale = 0.76250005f; // UI scale (0.5-4.0)
 	
 	// MobHealthDisplay defaults
@@ -657,6 +665,17 @@ public class ConfigManager {
 	private static boolean visibleSpecsEnabled = false; // Opt-in: show dead players as visible spectators
 	private static boolean seeSpectatorsWhileAlive = true;
 	private static boolean forceGameChats = true;
+	private static boolean spectatorNickPrivacy = false;
+	private static boolean spectatorHotbar = true;
+	private static volatile SpectatorHotbar.Layout spectatorHotbarLayout = SpectatorHotbar.Layout.read(null);
+	private static volatile boolean hideGiftMessages = false;
+	private static volatile boolean hideChestGifts = false;
+	private static volatile boolean hideChestGiftsBeforeLimit = true;
+	private static final int DEFAULT_HIDDEN_GIFTS = ChestGifts.Rarity.COMMON.bit
+			| ChestGifts.Rarity.RARE.bit | ChestGifts.Rarity.EPIC.bit;
+	private static volatile int hiddenGiftMessages = DEFAULT_HIDDEN_GIFTS;
+	private static volatile int hiddenChestGifts = DEFAULT_HIDDEN_GIFTS;
+	private static volatile String legendaryGiftTexture = "";
 	private static boolean unbotheredTaunt = true;
 	/** Highest one-time relay/game-feature default migration applied to the saved config. */
 	private static int relayGameFeaturesDefaultsVersion = RelayFeatureDefaultsMigration.CURRENT_VERSION;
@@ -843,6 +862,18 @@ public class ConfigManager {
     private static boolean barrierVisibilityAimedOnly = false;
     /** When false, barrier visibility is suppressed during Blitz cage phase (cage walls stay vanilla). */
     private static boolean barrierBlocksShownInCages = false;
+
+    /** Glass visibility (minecraft:glass only). */
+    private static boolean glassVisibilityEnabled = true;
+    private static int glassVisibilityKeyCode = 0;
+    private static String glassVisibilityStyle = BARRIER_STYLE_FULL;
+    private static int glassOutlineThickness = 1;
+    private static int glassOutlineColorArgb = 0xFFFFFFFF;
+    private static boolean glassVisibilityRangeEnabled = false;
+    private static int glassVisibilityRange = 13;
+    private static int glassVisibilityOpacityPercent = 100;
+    private static boolean glassVisibilityShowAtCursor = true;
+    private static boolean glassVisibilityAimedOnly = false;
 
     // ── Blocks Finder ──────────────────────────────────────────────────────
     private static boolean blocksFinderEnabled       = false;
@@ -1178,27 +1209,42 @@ public class ConfigManager {
     private static String disguiseReconnectNick = "";
     /** Exact nick field text (may include & codes); restore uses this when non-empty. */
     private static String disguiseReconnectNickRaw = "";
-    /** STEVE | PLAYER_SKIN | SKIN_FILE */
+    /** STEVE | PLAYER_SKIN | SKIN_FILE | HYPIXEL_NICK */
     private static String disguiseReconnectNickSkinMode = "STEVE";
     private static String disguiseReconnectNickSkinRef = "";
 
     /**
-     * Loads the configuration from the config file.
-     * If the file doesn't exist, default values are used.
+     * Initializes settings from the resolved configuration file once per game directory.
+     * Use {@link #reloadConfigFromDisk()} after intentionally replacing the file.
      */
     public static synchronized void loadConfig() {
         if (loading) {
             return;
         }
+        File configFile = getConfigFile();
+        if (loaded && configFile.equals(loadedConfigFile)) {
+            return;
+        }
         loading = true;
         try {
+            loadConfigFromFile(configFile);
+            loadedConfigFile = configFile;
+        } finally {
+            loading = false;
+        }
+    }
+
+    private static void loadConfigFromFile(File configFile) {
+        autoTeamInviteEnabled = false;
+        autoTeamInviteAcceptEveryone = false;
+        autoTeamInvitePlayers.clear();
         boolean migrateLunarCosmeticsDefault = false;
         boolean migrateRelayGameFeatureDefaults = false;
         boolean migrateReplayHealthTagsDefaults = false;
         boolean migrateKillCounterKeAllChatDefaults = false;
         boolean migrateBlitzRektHitboxDefaults = false;
         boolean normalizePlayerNameDisplayModes = false;
-        File configDirFile = getGomodDataDirectory();
+        File configDirFile = configFile.getParentFile();
         if (!configDirFile.exists()) {
             boolean dirCreated = configDirFile.mkdirs();
             if (dirCreated) {
@@ -1208,7 +1254,6 @@ public class ConfigManager {
             }
         }
 
-        File configFile = getConfigFile();
         if (!configFile.exists()) {
             File weaveGomod123 = new File(GomodPaths.getWeaveLegacyGomod123Dir(), "gomodConfig.json");
             if (weaveGomod123.exists()) {
@@ -1401,15 +1446,8 @@ public class ConfigManager {
                 killCounterEnabled = config.get("killCounterEnabled").getAsBoolean();
             }
             
-            // Load KillCounter auto /tabstats all setting
-            if (config.has("killCounterAutoKeAll")) {
-                killCounterAutoKeAll = config.get("killCounterAutoKeAll").getAsBoolean();
-            }
-            if (config.has("killCounterAutoScanMode")) {
-                killCounterAutoScanMode = config.get("killCounterAutoScanMode").getAsString();
-            } else {
-                killCounterAutoScanMode = killCounterAutoKeAll ? "CAGES_OPEN" : "OFF";
-            }
+            // A second startup load can race a deferred save. Explicit profile imports clear dirty first.
+            if (!killCounterAutoScanModeDirty) killCounterAutoScanMode = readAutoScanMode(config);
             
             // Load KillCounter guild tag setting
             if (config.has("killCounterShowGuildTag")) {
@@ -1546,8 +1584,13 @@ public class ConfigManager {
             if (config.has("deathmatchTimerBossBarEnabled")) {
                 deathmatchTimerBossBarEnabled = config.get("deathmatchTimerBossBarEnabled").getAsBoolean();
             }
+            deathmatchTimerUseGameBar = config.has("deathmatchTimerUseGameBar")
+                    && config.get("deathmatchTimerUseGameBar").getAsBoolean();
+            deathmatchEventTimings = config.has("deathmatchEventTimings")
+                    && config.get("deathmatchEventTimings").isJsonObject()
+                    ? config.getAsJsonObject("deathmatchEventTimings") : new JsonObject();
             if (config.has("deathmatchTimerBossBarThresholdSeconds")) {
-                deathmatchTimerBossBarThresholdSeconds = Math.max(5, Math.min(60,
+                deathmatchTimerBossBarThresholdSeconds = Math.max(5, Math.min(DeathmatchTimerBossBar.ALWAYS,
                         config.get("deathmatchTimerBossBarThresholdSeconds").getAsInt()));
             }
             deathmatchTimerHudOffsetCenterX = config.has("deathmatchTimerHudOffsetCenterX")
@@ -2362,6 +2405,38 @@ public class ConfigManager {
 		if (config.has("barrierBlocksShownInCages")) {
 			barrierBlocksShownInCages = config.get("barrierBlocksShownInCages").getAsBoolean();
 		}
+		if (config.has("glassVisibilityEnabled")) {
+			glassVisibilityEnabled = config.get("glassVisibilityEnabled").getAsBoolean();
+		}
+		if (config.has("glassVisibilityKeyCode")) {
+			glassVisibilityKeyCode = config.get("glassVisibilityKeyCode").getAsInt();
+		}
+		if (config.has("glassVisibilityStyle")) {
+			glassVisibilityStyle = BarrierVisibilityStyles.normalize(config.get("glassVisibilityStyle").getAsString());
+		}
+		if (config.has("glassOutlineThickness")) {
+			glassOutlineThickness = BarrierVisibilityStyles.clampThickness(
+					config.get("glassOutlineThickness").getAsInt());
+		}
+		if (config.has("glassOutlineColorArgb")) {
+			glassOutlineColorArgb = config.get("glassOutlineColorArgb").getAsInt();
+		}
+		if (config.has("glassVisibilityRangeEnabled")) {
+			glassVisibilityRangeEnabled = config.get("glassVisibilityRangeEnabled").getAsBoolean();
+		}
+		if (config.has("glassVisibilityRange")) {
+			glassVisibilityRange = clampBarrierRange(config.get("glassVisibilityRange").getAsInt());
+		}
+		if (config.has("glassVisibilityShowAtCursor")) {
+			glassVisibilityShowAtCursor = config.get("glassVisibilityShowAtCursor").getAsBoolean();
+		}
+		if (config.has("glassVisibilityAimedOnly")) {
+			glassVisibilityAimedOnly = config.get("glassVisibilityAimedOnly").getAsBoolean();
+		}
+		if (config.has("glassVisibilityOpacityPercent")) {
+			glassVisibilityOpacityPercent = clampBarrierOpacityPercent(
+					config.get("glassVisibilityOpacityPercent").getAsInt());
+		}
 		if (config.has("blocksFinderEnabled")) {
 			blocksFinderEnabled = config.get("blocksFinderEnabled").getAsBoolean();
 		}
@@ -2419,6 +2494,16 @@ public class ConfigManager {
 		
 		// Load VisibleSpecs setting
 		if (config.has("forceGameChats")) forceGameChats = config.get("forceGameChats").getAsBoolean();
+		spectatorNickPrivacy = config.has("spectatorNickPrivacy") && config.get("spectatorNickPrivacy").getAsBoolean();
+		spectatorHotbar = !config.has("spectatorHotbar") || config.get("spectatorHotbar").getAsBoolean();
+		spectatorHotbarLayout = SpectatorHotbar.Layout.read(config.get("spectatorHotbarLayout"));
+		hideGiftMessages = config.has("hideGiftMessages") && config.get("hideGiftMessages").getAsBoolean();
+		hideChestGifts = config.has("hideChestGifts") && config.get("hideChestGifts").getAsBoolean();
+		hideChestGiftsBeforeLimit = !config.has("hideChestGiftsBeforeLimit") || config.get("hideChestGiftsBeforeLimit").getAsBoolean();
+		hiddenGiftMessages = config.has("hiddenGiftMessages") ? config.get("hiddenGiftMessages").getAsInt() & 15 : DEFAULT_HIDDEN_GIFTS;
+		hiddenChestGifts = config.has("hiddenChestGifts") ? config.get("hiddenChestGifts").getAsInt() & 15 : DEFAULT_HIDDEN_GIFTS;
+		legendaryGiftTexture = config.has("legendaryGiftTexture") ? config.get("legendaryGiftTexture").getAsString() : "";
+		ChestGifts.LIMIT.restore(config.get("giftCoinResetByAccount"), System.currentTimeMillis());
 		if (config.has("unbotheredTaunt")) unbotheredTaunt = config.get("unbotheredTaunt").getAsBoolean();
 		if (config.has("seeSpectatorsWhileAlive")) {
 			seeSpectatorsWhileAlive = config.get("seeSpectatorsWhileAlive").getAsBoolean();
@@ -3191,6 +3276,7 @@ public class ConfigManager {
 
             boolean publicLunarDefaultsChanged = applyPublicLunarDefaults();
             HudOpacitySliderBoxInsets.loadFromConfig(config);
+            readAutoTeamInviteSettings(config);
             lastLocalConfig = buildConfigJsonFromCurrentState();
 
 			if (migrateLunarCosmeticsDefault || migrateRelayGameFeatureDefaults
@@ -3203,7 +3289,7 @@ public class ConfigManager {
                 saveConfigNow();
             }
 
-		System.out.println("[ConfigManager] Loaded configuration from " + getConfigFile().getAbsolutePath());
+		System.out.println("[ConfigManager] Loaded configuration from " + configFile.getAbsolutePath());
             loadedFromCorruptConfig = false;
             loaded = true;
         } catch (Exception e) {
@@ -3232,9 +3318,6 @@ public class ConfigManager {
             blitzRektHitboxPreviewDefaultsVersion = BlitzRektHitboxDefaultsMigration.CURRENT_VERSION;
             enforceBetterPlayerFormatCompatibility();
             applyPublicLunarDefaults();
-        }
-        } finally {
-            loading = false;
         }
     }
 
@@ -3320,8 +3403,8 @@ public class ConfigManager {
         config.addProperty("perspectiveAdvancedRenderDistanceBlocks", perspectiveAdvancedRenderDistanceBlocks);
         config.addProperty("goStatsEnabled", goStatsEnabled);
         config.addProperty("killCounterEnabled", killCounterEnabled);
-        config.addProperty("killCounterAutoKeAll", killCounterAutoKeAll);
-        config.addProperty("killCounterAutoScanMode", killCounterAutoScanMode);
+        config.addProperty("killCounterAutoKeAll", killCounterAutoScanMode == KillCounter.AutoScanMode.CAGES_OPEN);
+        config.addProperty("killCounterAutoScanMode", killCounterAutoScanMode.getConfigValue());
         config.addProperty("killCounterShowGuildTag", killCounterShowGuildTag);
         config.addProperty("killCounterBetterPlayerFormat", killCounterBetterPlayerFormat);
         config.addProperty("killCounterShowTeammateKits", killCounterShowTeammateKits);
@@ -3363,7 +3446,9 @@ public class ConfigManager {
         config.addProperty("blitzPregameStatusSlot", blitzPregameStatusSlot);
         config.addProperty("blitzPregameHypixelStatus", blitzPregameHypixelStatus);
         config.addProperty("deathmatchTimerBossBarEnabled", deathmatchTimerBossBarEnabled);
+        config.addProperty("deathmatchTimerUseGameBar", deathmatchTimerUseGameBar);
         config.addProperty("deathmatchTimerBossBarThresholdSeconds", deathmatchTimerBossBarThresholdSeconds);
+        config.add("deathmatchEventTimings", deathmatchEventTimings);
         config.addProperty("deathmatchTimerHudOffsetCenterX", deathmatchTimerHudOffsetCenterX);
         config.addProperty("deathmatchTimerHudPosY", deathmatchTimerHudPosY);
         config.addProperty("silentSpawnedMobStepsEnabled", silentSpawnedMobStepsEnabled);
@@ -3438,6 +3523,11 @@ public class ConfigManager {
 		config.addProperty("playerTargetShowTauntInfo", playerTargetShowTauntInfo);
 		config.addProperty("playerTargetTextShadow", playerTargetTextShadow);
 		config.addProperty("playerTargetTeamInviteNotifierEnabled", playerTargetTeamInviteNotifierEnabled);
+		config.addProperty("autoTeamInviteEnabled", autoTeamInviteEnabled);
+		config.addProperty("autoTeamInviteAcceptEveryone", autoTeamInviteAcceptEveryone);
+		JsonObject invitePlayers = new JsonObject();
+		autoTeamInvitePlayers.forEach(invitePlayers::addProperty);
+		config.add("autoTeamInvitePlayers", invitePlayers);
 		config.addProperty("playerTargetScale", playerTargetScale);
 		
 		// Save MobHealthDisplay settings
@@ -3663,6 +3753,16 @@ public class ConfigManager {
 		config.addProperty("barrierVisibilityAimedOnly", barrierVisibilityAimedOnly);
 		config.addProperty("barrierVisibilityOpacityPercent", barrierVisibilityOpacityPercent);
 		config.addProperty("barrierBlocksShownInCages", barrierBlocksShownInCages);
+		config.addProperty("glassVisibilityEnabled", glassVisibilityEnabled);
+		config.addProperty("glassVisibilityKeyCode", glassVisibilityKeyCode);
+		config.addProperty("glassVisibilityStyle", glassVisibilityStyle);
+		config.addProperty("glassOutlineThickness", glassOutlineThickness);
+		config.addProperty("glassOutlineColorArgb", glassOutlineColorArgb);
+		config.addProperty("glassVisibilityRangeEnabled", glassVisibilityRangeEnabled);
+		config.addProperty("glassVisibilityRange", glassVisibilityRange);
+		config.addProperty("glassVisibilityShowAtCursor", glassVisibilityShowAtCursor);
+		config.addProperty("glassVisibilityAimedOnly", glassVisibilityAimedOnly);
+		config.addProperty("glassVisibilityOpacityPercent", glassVisibilityOpacityPercent);
 		config.addProperty("blocksFinderEnabled", blocksFinderEnabled);
 		config.addProperty("blocksFinderKeyCode", blocksFinderKeyCode);
 		config.addProperty("blocksFinderEspMode", blocksFinderEspMode);
@@ -3692,6 +3792,16 @@ public class ConfigManager {
 		// Save VisibleSpecs setting
 		config.addProperty("seeSpectatorsWhileAlive", seeSpectatorsWhileAlive);
 		config.addProperty("forceGameChats", forceGameChats);
+		config.addProperty("spectatorNickPrivacy", spectatorNickPrivacy);
+		config.addProperty("spectatorHotbar", spectatorHotbar);
+		config.add("spectatorHotbarLayout", spectatorHotbarLayout.toJson());
+		config.addProperty("hideGiftMessages", hideGiftMessages);
+		config.addProperty("hideChestGifts", hideChestGifts);
+		config.addProperty("hideChestGiftsBeforeLimit", hideChestGiftsBeforeLimit);
+		config.addProperty("hiddenGiftMessages", hiddenGiftMessages);
+		config.addProperty("hiddenChestGifts", hiddenChestGifts);
+		config.addProperty("legendaryGiftTexture", legendaryGiftTexture);
+		config.add("giftCoinResetByAccount", ChestGifts.LIMIT.snapshot(System.currentTimeMillis()));
 		config.addProperty("unbotheredTaunt", unbotheredTaunt);
 		config.addProperty("relayGameFeaturesDefaultsVersion", relayGameFeaturesDefaultsVersion);
 		config.addProperty("visibleSpecsEnabled", visibleSpecsEnabled);
@@ -3960,8 +4070,14 @@ public class ConfigManager {
                 }
             }
             preserveSavedBetterPlayerFormat(disk);
+            // Early and unrelated saves must not replace a saved choice with this client's default.
+            if (!killCounterAutoScanModeDirty && (disk.has("killCounterAutoScanMode")
+                    || disk.has("killCounterAutoKeAll"))) {
+                killCounterAutoScanMode = readAutoScanMode(disk);
+            }
             JsonObject local = buildConfigJsonFromCurrentState();
-            if (configBeforeNormalization == null && !betterPlayerFormatDirty && configFile.isFile()
+            if (configBeforeNormalization == null && !betterPlayerFormatDirty && !killCounterAutoScanModeDirty
+                    && configFile.isFile()
                     && local.equals(lastLocalConfig)) return;
             JsonObject merged = disk;
             if (lastLocalConfig == null || !configFile.isFile()) {
@@ -3977,11 +4093,16 @@ public class ConfigManager {
                 merged.add("killCounterBetterPlayerFormat", local.get("killCounterBetterPlayerFormat"));
                 merged.add("killCounterKillEffectTabMode", local.get("killCounterKillEffectTabMode"));
             }
+            if (killCounterAutoScanModeDirty) {
+                merged.add("killCounterAutoScanMode", local.get("killCounterAutoScanMode"));
+                merged.add("killCounterAutoKeAll", local.get("killCounterAutoKeAll"));
+            }
             if (configFile.isFile() && merged.equals(disk)) {
                 lastLocalConfig = local;
                 configBeforeNormalization = null;
                 loaded = true;
                 betterPlayerFormatDirty = false;
+                killCounterAutoScanModeDirty = false;
                 return;
             }
             String serialized = GSON.toJson(merged);
@@ -4009,6 +4130,7 @@ public class ConfigManager {
             lastLocalConfig = local;
             configBeforeNormalization = null;
             betterPlayerFormatDirty = false;
+            killCounterAutoScanModeDirty = false;
 
             // Persist a tiny "user defaults" snapshot for HUD layout so fresh installs / defaults-based profiles
             // can start with the user's preferred placement.
@@ -4026,6 +4148,16 @@ public class ConfigManager {
     private static FileLock tryConfigFileLock(FileChannel channel) throws IOException {
         try { return channel.tryLock(); }
         catch (OverlappingFileLockException busy) { return null; }
+    }
+
+    private static KillCounter.AutoScanMode readAutoScanMode(JsonObject saved) {
+        JsonElement mode = saved.get("killCounterAutoScanMode");
+        if (mode != null && mode.isJsonPrimitive() && mode.getAsJsonPrimitive().isString()) {
+            return KillCounter.AutoScanMode.fromConfig(mode.getAsString());
+        }
+        JsonElement legacy = saved.get("killCounterAutoKeAll");
+        return legacy != null && legacy.isJsonPrimitive() && !legacy.getAsBoolean()
+                ? KillCounter.AutoScanMode.OFF : KillCounter.AutoScanMode.CAGES_OPEN;
     }
 
     private static void preserveSavedBetterPlayerFormat(JsonObject saved) {
@@ -5083,7 +5215,7 @@ public class ConfigManager {
         if (!loaded) {
             loadConfig();
         }
-        return "CAGES_OPEN".equalsIgnoreCase(killCounterAutoScanMode);
+        return killCounterAutoScanMode == KillCounter.AutoScanMode.CAGES_OPEN;
     }
     
     /**
@@ -5091,30 +5223,22 @@ public class ConfigManager {
      * @param enabled true to enable auto /tabstats all, false to disable
      */
     public static void setKillCounterAutoKeAll(boolean enabled) {
-        killCounterAutoKeAll = enabled;
-        killCounterAutoScanMode = enabled ? "CAGES_OPEN" : "OFF";
-        saveConfig();
+        setKillCounterAutoScanMode(enabled ? "CAGES_OPEN" : "OFF");
     }
 
     public static String getKillCounterAutoScanMode() {
         if (!loaded) {
             loadConfig();
         }
-        if (killCounterAutoScanMode == null || killCounterAutoScanMode.trim().isEmpty()) {
-            return "OFF";
-        }
-        return killCounterAutoScanMode;
+        return killCounterAutoScanMode.getConfigValue();
     }
 
-    public static void setKillCounterAutoScanMode(String mode) {
-        if (mode == null) mode = "OFF";
-        String normalized = mode.trim().toUpperCase();
-        if (!"OFF".equals(normalized) && !"CAGES_OPEN".equals(normalized) && !"PLAYERS_JOIN".equals(normalized)) {
-            normalized = "OFF";
-        }
-        killCounterAutoScanMode = normalized;
-        killCounterAutoKeAll = "CAGES_OPEN".equals(normalized);
-        saveConfig();
+    public static synchronized void setKillCounterAutoScanMode(String mode) {
+        if (!loaded) loadConfig();
+        killCounterAutoScanMode = KillCounter.AutoScanMode.fromConfig(mode);
+        // An explicit choice wins even if it matches this client's older in-memory snapshot.
+        killCounterAutoScanModeDirty = true;
+        saveConfigNow();
     }
     
     /**
@@ -5866,6 +5990,48 @@ public class ConfigManager {
         saveConfig();
     }
 
+    public static boolean isDeathmatchTimerUseGameBar() {
+        if (!loaded) loadConfig();
+        return deathmatchTimerUseGameBar;
+    }
+
+    public static void setDeathmatchTimerUseGameBar(boolean value) {
+        deathmatchTimerUseGameBar = value;
+        saveConfig();
+    }
+
+    public static int getDeathmatchEventTiming(me.napim.gomod.util.GameContext.BlitzEvent event) {
+        int fallback = getDeathmatchTimerBossBarThresholdSeconds();
+        JsonElement value = deathmatchEventTimings.get(event.name());
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) return fallback;
+        int timing = value.getAsInt();
+        return timing <= 0 ? 0 : Math.max(5, Math.min(DeathmatchTimerBossBar.ALWAYS, timing));
+    }
+
+    public static int getDeathmatchSliderTiming(me.napim.gomod.util.GameContext.BlitzEvent event) {
+        int current = getDeathmatchEventTiming(event);
+        if (current > 0) return current;
+        JsonElement previous = deathmatchEventTimings.get(event.name() + "_LAST");
+        if (previous == null || !previous.isJsonPrimitive() || !previous.getAsJsonPrimitive().isNumber()) {
+            return getDeathmatchTimerBossBarThresholdSeconds();
+        }
+        return Math.max(DeathmatchTimerBossBar.MIN_THRESHOLD_SECONDS,
+                Math.min(DeathmatchTimerBossBar.ALWAYS, previous.getAsInt()));
+    }
+
+    public static synchronized void setDeathmatchEventTiming(me.napim.gomod.util.GameContext.BlitzEvent event, int seconds) {
+        int current = getDeathmatchEventTiming(event);
+        if (current == seconds) return;
+        JsonObject timings = new JsonObject();
+        for (Map.Entry<String, JsonElement> entry : deathmatchEventTimings.entrySet()) {
+            timings.add(entry.getKey(), entry.getValue());
+        }
+        if (seconds == 0) timings.addProperty(event.name() + "_LAST", current);
+        timings.addProperty(event.name(), seconds);
+        deathmatchEventTimings = timings;
+        saveConfig();
+    }
+
     public static int getDeathmatchTimerBossBarThresholdSeconds() {
         if (!loaded) {
             loadConfig();
@@ -5874,7 +6040,7 @@ public class ConfigManager {
     }
 
     public static void setDeathmatchTimerBossBarThresholdSeconds(int seconds) {
-        deathmatchTimerBossBarThresholdSeconds = Math.max(5, Math.min(60, seconds));
+        deathmatchTimerBossBarThresholdSeconds = Math.max(5, Math.min(DeathmatchTimerBossBar.ALWAYS, seconds));
         saveConfig();
     }
 
@@ -7412,6 +7578,74 @@ public class ConfigManager {
 	public static void setPlayerTargetTeamInviteNotifierEnabled(boolean enabled) {
 		playerTargetTeamInviteNotifierEnabled = enabled;
 		saveConfig();
+	}
+
+	private static void readAutoTeamInviteSettings(JsonObject settings) {
+		JsonElement players = settings.get("autoTeamInvitePlayers");
+		if (players != null && players.isJsonObject()) {
+			for (Map.Entry<String, JsonElement> entry : players.getAsJsonObject().entrySet()) {
+				JsonElement value = entry.getValue();
+				if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+					String name = value.getAsString();
+					if (AutoTeamInvite.isValidPlayerName(name) && entry.getKey().equals(name.toLowerCase(Locale.ROOT))) {
+						autoTeamInvitePlayers.put(entry.getKey(), name);
+					}
+				}
+			}
+		}
+		JsonElement enabled = settings.get("autoTeamInviteEnabled");
+		autoTeamInviteEnabled = enabled != null && enabled.isJsonPrimitive()
+				&& enabled.getAsJsonPrimitive().isBoolean() && enabled.getAsBoolean();
+		JsonElement acceptEveryone = settings.get("autoTeamInviteAcceptEveryone");
+		autoTeamInviteAcceptEveryone = acceptEveryone != null && acceptEveryone.isJsonPrimitive()
+				&& acceptEveryone.getAsJsonPrimitive().isBoolean() && acceptEveryone.getAsBoolean();
+	}
+
+	public static boolean isAutoTeamInviteEnabled() {
+		return autoTeamInviteEnabled;
+	}
+
+	public static synchronized void setAutoTeamInviteEnabled(boolean enabled) {
+		if (!loaded) loadConfig();
+		autoTeamInviteEnabled = enabled;
+		saveConfig();
+	}
+
+	public static synchronized List<String> getAutoTeamInvitePlayers() {
+		if (!loaded) loadConfig();
+		return new ArrayList<>(autoTeamInvitePlayers.values());
+	}
+
+	public static boolean isAutoTeamInviteAcceptEveryone() {
+		return autoTeamInviteAcceptEveryone;
+	}
+
+	public static synchronized void setAutoTeamInviteAcceptEveryone(boolean acceptEveryone) {
+		if (!loaded) loadConfig();
+		autoTeamInviteAcceptEveryone = acceptEveryone;
+		saveConfig();
+	}
+
+	static synchronized boolean shouldAutoAcceptTeamInvite(String name) {
+		return autoTeamInviteEnabled && AutoTeamInvite.isValidPlayerName(name)
+				&& (autoTeamInviteAcceptEveryone || autoTeamInvitePlayers.containsKey(name.toLowerCase(Locale.ROOT)));
+	}
+
+	public static synchronized boolean addAutoTeamInvitePlayer(String name) {
+		if (!loaded) loadConfig();
+		if (!AutoTeamInvite.isValidPlayerName(name)
+				|| autoTeamInvitePlayers.putIfAbsent(name.toLowerCase(Locale.ROOT), name) != null) {
+			return false;
+		}
+		saveConfig();
+		return true;
+	}
+
+	public static synchronized void removeAutoTeamInvitePlayer(String name) {
+		if (!loaded) loadConfig();
+		if (autoTeamInvitePlayers.remove(name.toLowerCase(Locale.ROOT)) != null) {
+			saveConfig();
+		}
 	}
 	
 	public static int getPlayerTargetBackgroundOpacity() {
@@ -9793,6 +10027,132 @@ public class ConfigManager {
 		saveConfig();
 	}
 
+	// ── Glass visibility getters / setters ────────────────────────────────────
+
+	public static boolean isGlassVisibilityEnabled() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return glassVisibilityEnabled;
+	}
+
+	public static void setGlassVisibilityEnabled(boolean enabled) {
+		glassVisibilityEnabled = enabled;
+		saveConfig();
+	}
+
+	public static int getGlassVisibilityKeyCode() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return glassVisibilityKeyCode;
+	}
+
+	public static void setGlassVisibilityKeyCode(int code) {
+		glassVisibilityKeyCode = code;
+		saveConfig();
+	}
+
+	public static String getGlassVisibilityStyle() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return glassVisibilityStyle;
+	}
+
+	public static void setGlassVisibilityStyle(String style) {
+		glassVisibilityStyle = BarrierVisibilityStyles.normalize(style);
+		saveConfig();
+	}
+
+	public static int getGlassOutlineThickness() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return BarrierVisibilityStyles.clampThickness(glassOutlineThickness);
+	}
+
+	public static void setGlassOutlineThickness(int thickness) {
+		glassOutlineThickness = BarrierVisibilityStyles.clampThickness(thickness);
+		saveConfig();
+	}
+
+	public static int getGlassOutlineColorArgb() {
+		if (!loaded) {
+			loadConfig();
+		}
+		int v = glassOutlineColorArgb;
+		if (((v >>> 24) & 0xFF) == 0) {
+			return 0xFFFFFFFF;
+		}
+		return v;
+	}
+
+	public static void setGlassOutlineColorArgb(int argb) {
+		glassOutlineColorArgb = 0xFF000000 | (argb & 0x00FFFFFF);
+		saveConfig();
+	}
+
+	public static boolean isGlassVisibilityRangeEnabled() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return glassVisibilityRangeEnabled;
+	}
+
+	public static void setGlassVisibilityRangeEnabled(boolean enabled) {
+		glassVisibilityRangeEnabled = enabled;
+		saveConfig();
+	}
+
+	public static int getGlassVisibilityRange() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return clampBarrierRange(glassVisibilityRange);
+	}
+
+	public static void setGlassVisibilityRange(int range) {
+		glassVisibilityRange = clampBarrierRange(range);
+		saveConfig();
+	}
+
+	public static boolean isGlassVisibilityShowAtCursor() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return glassVisibilityShowAtCursor;
+	}
+
+	public static void setGlassVisibilityShowAtCursor(boolean enabled) {
+		glassVisibilityShowAtCursor = enabled;
+		saveConfig();
+	}
+
+	public static boolean isGlassVisibilityAimedOnly() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return glassVisibilityAimedOnly;
+	}
+
+	public static void setGlassVisibilityAimedOnly(boolean enabled) {
+		glassVisibilityAimedOnly = enabled;
+		saveConfig();
+	}
+
+	public static int getGlassVisibilityOpacityPercent() {
+		if (!loaded) {
+			loadConfig();
+		}
+		return clampBarrierOpacityPercent(glassVisibilityOpacityPercent);
+	}
+
+	public static void setGlassVisibilityOpacityPercent(int percent) {
+		glassVisibilityOpacityPercent = clampBarrierOpacityPercent(percent);
+		saveConfig();
+	}
+
 	// ── Blocks Finder getters / setters ──────────────────────────────────────
 
 	public static boolean isBlocksFinderEnabled() {
@@ -10025,12 +10385,90 @@ public class ConfigManager {
 	}
 	
 	// VisibleSpecs getters and setters
+	public static boolean isSpectatorNickPrivacyEnabled() {
+		if (!loaded) loadConfig();
+		return spectatorNickPrivacy;
+	}
+	public static void setSpectatorNickPrivacyEnabled(boolean enabled) {
+		spectatorNickPrivacy = enabled;
+		saveConfigNow();
+	}
+	public static boolean isSpectatorHotbarEnabled() {
+		if (!loaded) loadConfig();
+		return spectatorHotbar;
+	}
+	public static void setSpectatorHotbarEnabled(boolean enabled) {
+		spectatorHotbar = enabled;
+		saveConfig();
+	}
+	public static SpectatorHotbar.Layout getSpectatorHotbarLayout() {
+		if (!loaded) loadConfig();
+		return spectatorHotbarLayout;
+	}
+	public static synchronized void moveSpectatorHotbarControl(SpectatorHotbar.Control control, int slot) {
+		SpectatorHotbar.Layout current = getSpectatorHotbarLayout();
+		SpectatorHotbar.Layout moved = current.move(control, slot);
+		if (current != moved) {
+			spectatorHotbarLayout = moved;
+			saveConfig();
+		}
+	}
+	public static synchronized void toggleSpectatorHotbarControl(SpectatorHotbar.Control control) {
+		spectatorHotbarLayout = getSpectatorHotbarLayout().toggle(control);
+		saveConfig();
+	}
 	public static boolean isForceGameChatsEnabled() {
 		if (!loaded) loadConfig();
 		return forceGameChats;
 	}
 	public static void setForceGameChatsEnabled(boolean enabled) {
 		forceGameChats = enabled;
+		saveConfig();
+	}
+	public static String getLegendaryGiftTexture() {
+		if (!loaded) loadConfig();
+		return legendaryGiftTexture;
+	}
+
+	static void setLegendaryGiftTexture(String hash) {
+		legendaryGiftTexture = hash;
+		saveConfig();
+	}
+
+	public static boolean isGiftSelected(boolean messages, ChestGifts.Rarity rarity) {
+		if (!loaded) loadConfig();
+		return ((messages ? hiddenGiftMessages : hiddenChestGifts) & rarity.bit) != 0;
+	}
+
+	public static void toggleGiftRarity(boolean messages, ChestGifts.Rarity rarity) {
+		if (!loaded) loadConfig();
+		if (messages) hiddenGiftMessages ^= rarity.bit;
+		else hiddenChestGifts ^= rarity.bit;
+		saveConfig();
+	}
+
+	public static boolean isHideGiftMessagesEnabled() {
+		if (!loaded) loadConfig();
+		return hideGiftMessages;
+	}
+	public static void setHideGiftMessagesEnabled(boolean enabled) {
+		hideGiftMessages = enabled;
+		saveConfig();
+	}
+	public static boolean isHideChestGiftsEnabled() {
+		if (!loaded) loadConfig();
+		return hideChestGifts;
+	}
+	public static void setHideChestGiftsEnabled(boolean enabled) {
+		hideChestGifts = enabled;
+		saveConfig();
+	}
+	public static boolean isHideChestGiftsBeforeLimit() {
+		if (!loaded) loadConfig();
+		return hideChestGiftsBeforeLimit;
+	}
+	public static void setHideChestGiftsBeforeLimit(boolean enabled) {
+		hideChestGiftsBeforeLimit = enabled;
 		saveConfig();
 	}
 	public static boolean isUnbotheredTauntEnabled() {
@@ -12304,6 +12742,9 @@ public class ConfigManager {
             case "SKIN_FILE":
             case "FILE":
                 return "SKIN_FILE";
+            case "HYPIXEL_NICK":
+            case "HYPIXEL":
+                return "HYPIXEL_NICK";
             default:
                 return "STEVE";
         }

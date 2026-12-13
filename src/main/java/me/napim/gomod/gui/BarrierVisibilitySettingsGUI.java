@@ -5,7 +5,6 @@ import me.napim.gomod.features.BarrierVisibilityStyles;
 import me.napim.gomod.features.ConfigManager;
 import me.napim.gomod.features.GomodKeybinds;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.ScaledResolution;
@@ -15,14 +14,14 @@ import net.minecraft.init.Blocks;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.EnumChatFormatting;
 import org.lwjgl.input.Keyboard;
-import org.lwjgl.opengl.GL11;
 
 import java.io.IOException;
 import java.util.Collections;
 
 /**
- * Barrier blocks: three-way show mode (off / on everywhere / nearby only with radius slider),
- * texture style, opacity slider, outline hue slider + HSV picker button, keybind, back.
+ * Block visibility settings (Barrier & Glass): mode switcher at top, three-way show mode
+ * (off / on everywhere / nearby only / aimed only), texture style, opacity slider,
+ * outline hue slider + HSV picker button, keybind, back.
  */
 public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenuKeyboardCaptureGuard {
 
@@ -38,10 +37,13 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
     private static final int ID_RANGE_SLIDER = 6;
     private static final int ID_OPACITY_SLIDER = 7;
     private static final int ID_CAGE_BARRIERS = 8;
+    private static final int ID_BLOCK_TYPE = 9;
 
     private final GuiScreen parent;
+    private boolean glassMode;
 
     private boolean capturingKeybind;
+    private GuiButton blockTypeButton;
     private GuiButton toggleButton;
     private BarrierStyleButton styleButton;
     private HsvColorPickerWidget outlineColorPicker;
@@ -58,7 +60,12 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
     private final ModuleSettingsEnabledOverlays enabledOverlays = new ModuleSettingsEnabledOverlays();
 
     public BarrierVisibilitySettingsGUI(GuiScreen parent) {
+        this(parent, false);
+    }
+
+    public BarrierVisibilitySettingsGUI(GuiScreen parent, boolean startOnGlass) {
         this.parent = parent;
+        this.glassMode = startOnGlass;
     }
 
     @Override
@@ -69,8 +76,9 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         int cx = sr.getScaledWidth() / 2;
         int cy = sr.getScaledHeight() / 2;
 
+        blockTypeButton = new GuiButton(ID_BLOCK_TYPE, 0, 0, BTN_W, BTN_H, "");
         toggleButton = new GuiButton(ID_TOGGLE, 0, 0, BTN_W, BTN_H, "");
-        styleButton = new BarrierStyleButton(ID_STYLE, 0, 0, BTN_W, BTN_H);
+        styleButton = new BarrierStyleButton(ID_STYLE, 0, 0, BTN_W, BTN_H, glassMode);
         HsvColorPickerWidget.resetIconCache();
         outlineColorPicker = new HsvColorPickerWidget();
         outlineColorPicker.setListener(new HsvColorPickerWidget.Listener() {
@@ -85,14 +93,14 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
                 ConfigManager.saveConfig();
             }
         });
-        hueSlider = new HueColorSlider(ID_HUE_SLIDER, 0, 0, BTN_W, BTN_H, "Barrier color",
+        hueSlider = new HueColorSlider(ID_HUE_SLIDER, 0, 0, BTN_W, BTN_H, getColorLabelPrefix(),
                 HueColorSlider.Spectrum.FULL);
         rangeSlider = new BarrierRangeSlider(ID_RANGE_SLIDER, 0, 0, BTN_W, BTN_H,
                 ConfigManager.BARRIER_RANGE_MIN, ConfigManager.BARRIER_RANGE_MAX,
-                ConfigManager.getBarrierVisibilityRange());
+                getConfiguredRange());
         opacitySlider = new BarrierOpacitySlider(ID_OPACITY_SLIDER, 0, 0, BTN_W, BTN_H,
                 ConfigManager.BARRIER_OPACITY_MIN, ConfigManager.BARRIER_OPACITY_MAX,
-                ConfigManager.getBarrierVisibilityOpacityPercent());
+                getConfiguredOpacityPercent(), getOpacityLabelPrefix());
         cursorToggleButton = new GuiButton(ID_CURSOR_TOGGLE, 0, 0, BTN_W, BTN_H, "");
         cageBarriersButton = new GuiButton(ID_CAGE_BARRIERS, 0, 0, BTN_W, BTN_H, "");
         keybindButton = new GuiButton(ID_KEYBIND, 0, 0, BTN_W, BTN_H, getKeybindText());
@@ -103,37 +111,45 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         enabledOverlays.trackModuleToggle("main", toggleButton, new ModuleSettingsEnabledOverlays.EnabledCheck() {
             @Override
             public boolean isOn() {
-                return ConfigManager.isBarrierVisibilityEnabled();
+                return isBlockEnabled();
             }
         });
     }
 
     /**
      * Vertical stack anchored to a fixed top Y. Adding/removing conditional rows pushes the
-     * rows below them down instead of re-centering the stack — the "Show barrier blocks"
-     * button never jumps when the range slider appears or disappears.
+     * rows below them down instead of re-centering the stack — the top buttons never jump
+     * when the range slider appears or disappears.
      */
     private void relayoutButtons(int cx, int cy) {
         int rowGap = 24;
-        boolean enabled = ConfigManager.isBarrierVisibilityEnabled();
-        boolean nearby = enabled && ConfigManager.isBarrierVisibilityRangeEnabled();
+        boolean enabled = isBlockEnabled();
+        boolean nearby = enabled && isRangeEnabled();
+        boolean showCages = !glassMode;
 
         // Range slider shows only in Nearby-only mode (it controls the radius).
         rangeSlider.visible = nearby;
         rangeSlider.enabled = nearby;
         // Reveal-by-aiming toggle is only meaningful in Nearby-only — in ON mode every
-        // barrier already renders so the reveal does nothing; in Aimed-only the cursor
+        // block already renders so the reveal does nothing; in Aimed-only the cursor
         // cube IS the entire visibility mechanic and the toggle is implicit; in OFF
         // there's nothing to reveal.
         boolean showCursor = nearby;
         cursorToggleButton.visible = showCursor;
         cursorToggleButton.enabled = showCursor;
 
+        cageBarriersButton.visible = showCages;
+        cageBarriersButton.enabled = showCages;
+
         boolean showOpacity = enabled;
         opacitySlider.visible = showOpacity;
         opacitySlider.enabled = showOpacity;
 
-        int y = cy - rowGap * 3;
+        int y = Math.max(GuiHeader.STANDARD_TITLE_Y + 18, cy - rowGap * 3 - 24);
+
+        blockTypeButton.xPosition = cx - BTN_W / 2;
+        blockTypeButton.yPosition = y;
+        y += rowGap;
 
         toggleButton.xPosition = cx - BTN_W / 2;
         toggleButton.yPosition = y;
@@ -150,9 +166,11 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
             y += rowGap;
         }
 
-        cageBarriersButton.xPosition = cx - BTN_W / 2;
-        cageBarriersButton.yPosition = y;
-        y += rowGap;
+        if (showCages) {
+            cageBarriersButton.xPosition = cx - BTN_W / 2;
+            cageBarriersButton.yPosition = y;
+            y += rowGap;
+        }
 
         styleButton.xPosition = cx - BTN_W / 2;
         styleButton.yPosition = y;
@@ -182,6 +200,7 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         backButton.yPosition = y;
 
         buttonList.clear();
+        buttonList.add(blockTypeButton);
         buttonList.add(toggleButton);
         if (nearby) {
             buttonList.add(rangeSlider);
@@ -189,7 +208,9 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         if (showCursor) {
             buttonList.add(cursorToggleButton);
         }
-        buttonList.add(cageBarriersButton);
+        if (showCages) {
+            buttonList.add(cageBarriersButton);
+        }
         buttonList.add(styleButton);
         if (showOpacity) {
             buttonList.add(opacitySlider);
@@ -202,7 +223,10 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
     }
 
     private void refreshStringsAndStates() {
+        blockTypeButton.displayString = "Block: " + EnumChatFormatting.AQUA
+                + (glassMode ? "Glass visibility" : "Barrier visibility");
         toggleButton.displayString = getToggleText();
+        styleButton.setGlassMode(glassMode);
         // styleButton paints its own text; keep the display string empty so the parent
         // GuiScreen tooltip layer can't accidentally show stale text.
         styleButton.displayString = "";
@@ -210,27 +234,28 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         cursorToggleButton.displayString = getCursorText();
         cageBarriersButton.displayString = getCageBarriersText();
 
-        boolean barrierOn = ConfigManager.isBarrierVisibilityEnabled();
-        outlineColorPicker.setVisible(barrierOn);
-        outlineColorPicker.setEnabled(barrierOn);
-        hueSlider.visible = barrierOn;
-        hueSlider.enabled = barrierOn;
-        if (barrierOn) {
-            int rgb = ConfigManager.getBarrierOutlineColorArgb() & 0x00FFFFFF;
+        boolean blockOn = isBlockEnabled();
+        outlineColorPicker.setVisible(blockOn);
+        outlineColorPicker.setEnabled(blockOn);
+        hueSlider.visible = blockOn;
+        hueSlider.enabled = blockOn;
+        hueSlider.setLabelPrefix(getColorLabelPrefix());
+        if (blockOn) {
+            int rgb = getOutlineColorArgb() & 0x00FFFFFF;
             hueSlider.syncFromRgb(rgb);
             outlineColorPicker.syncFromRgb(rgb);
         }
 
-        boolean rangeUi = barrierOn
-                && ConfigManager.isBarrierVisibilityRangeEnabled();
+        boolean rangeUi = blockOn && isRangeEnabled();
         rangeSlider.enabled = rangeUi;
-        rangeSlider.setValue(ConfigManager.getBarrierVisibilityRange());
+        rangeSlider.setValue(getConfiguredRange());
         rangeSlider.refreshLabel();
 
-        opacitySlider.visible = barrierOn;
-        opacitySlider.enabled = barrierOn;
-        if (barrierOn) {
-            opacitySlider.setValue(ConfigManager.getBarrierVisibilityOpacityPercent());
+        opacitySlider.visible = blockOn;
+        opacitySlider.enabled = blockOn;
+        opacitySlider.setLabelPrefix(getOpacityLabelPrefix());
+        if (blockOn) {
+            opacitySlider.setValue(getConfiguredOpacityPercent());
             opacitySlider.refreshLabel();
         }
     }
@@ -241,7 +266,7 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         GuiHeader.drawTopLeft(this);
         ScaledResolution sr = new ScaledResolution(mc);
         GuiHeader.drawTitleCenteredWithShadow(fontRendererObj,
-                EnumChatFormatting.GRAY + "" + EnumChatFormatting.BOLD + "Barrier blocks visibility"
+                EnumChatFormatting.GRAY + "" + EnumChatFormatting.BOLD + "Block visibility"
                         + EnumChatFormatting.RESET,
                 sr.getScaledWidth(), GuiHeader.STANDARD_TITLE_Y, 0xFFFFFF);
 
@@ -267,11 +292,13 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
                 && mouseX < cursorToggleButton.xPosition + cursorToggleButton.width
                 && mouseY < cursorToggleButton.yPosition + cursorToggleButton.height) {
             drawHoveringText(Collections.singletonList(
-                    EnumChatFormatting.GRAY + "Aiming at the barrier blocks will make them appear"
+                    EnumChatFormatting.GRAY + (glassMode
+                            ? "Aiming at the glass blocks will make them appear"
+                            : "Aiming at the barrier blocks will make them appear")
             ), mouseX, mouseY);
             return;
         }
-        if (cageBarriersButton != null
+        if (cageBarriersButton != null && cageBarriersButton.visible
                 && mouseX >= cageBarriersButton.xPosition
                 && mouseY >= cageBarriersButton.yPosition
                 && mouseX < cageBarriersButton.xPosition + cageBarriersButton.width
@@ -300,11 +327,25 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
                 }
                 mc.displayGuiScreen(parent);
                 break;
+            case ID_BLOCK_TYPE:
+                glassMode = !glassMode;
+                capturingKeybind = false;
+                if (outlineColorPicker != null) {
+                    outlineColorPicker.collapse();
+                }
+                refreshStringsAndStates();
+                ScaledResolution srSwitch = new ScaledResolution(mc);
+                relayoutButtons(srSwitch.getScaledWidth() / 2, srSwitch.getScaledHeight() / 2);
+                break;
             case ID_TOGGLE:
-                cycleBarrierShowMode();
+                cycleBlockShowMode();
                 break;
             case ID_STYLE:
-                BarrierVisibility.toggleStyleWithRendererReload();
+                if (glassMode) {
+                    BarrierVisibility.toggleGlassStyleWithRendererReload();
+                } else {
+                    BarrierVisibility.toggleStyleWithRendererReload();
+                }
                 refreshStringsAndStates();
                 ScaledResolution sr2 = new ScaledResolution(mc);
                 relayoutButtons(sr2.getScaledWidth() / 2, sr2.getScaledHeight() / 2);
@@ -313,14 +354,21 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
                 capturingKeybind = true;
                 break;
             case ID_CURSOR_TOGGLE:
-                BarrierVisibility.setShowAtCursorWithRendererReload(
-                        !ConfigManager.isBarrierVisibilityShowAtCursor());
+                if (glassMode) {
+                    BarrierVisibility.setGlassShowAtCursorWithRendererReload(
+                            !ConfigManager.isGlassVisibilityShowAtCursor());
+                } else {
+                    BarrierVisibility.setShowAtCursorWithRendererReload(
+                            !ConfigManager.isBarrierVisibilityShowAtCursor());
+                }
                 refreshStringsAndStates();
                 break;
             case ID_CAGE_BARRIERS:
-                BarrierVisibility.setBarrierBlocksShownInCagesWithRendererReload(
-                        !ConfigManager.isBarrierBlocksShownInCages());
-                refreshStringsAndStates();
+                if (!glassMode) {
+                    BarrierVisibility.setBarrierBlocksShownInCagesWithRendererReload(
+                            !ConfigManager.isBarrierBlocksShownInCages());
+                    refreshStringsAndStates();
+                }
                 break;
             default:
                 break;
@@ -329,42 +377,52 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
 
     /**
      * Cycles: OFF → ON (everywhere) → Nearby only → Aimed only → OFF.
-     * <ul>
-     *     <li><b>ON</b>: every barrier renders, no range limit.</li>
-     *     <li><b>Nearby only</b>: barriers render only within the configured radius
-     *         (radius slider becomes visible).</li>
-     *     <li><b>Aimed only</b>: barriers render only inside the 3×3×3 cube around the
-     *         block the player is currently aiming at — cursor reveal is the whole
-     *         visibility mechanic, so the Reveal-by-aiming toggle is implicit and hidden.</li>
-     * </ul>
      */
-    private void cycleBarrierShowMode() {
-        boolean wasOn = ConfigManager.isBarrierVisibilityEnabled();
-        boolean near = ConfigManager.isBarrierVisibilityRangeEnabled();
-        boolean aimed = ConfigManager.isBarrierVisibilityAimedOnly();
+    private void cycleBlockShowMode() {
+        boolean wasOn = isBlockEnabled();
+        boolean near = isRangeEnabled();
+        boolean aimed = isAimedOnly();
         if (!wasOn) {
-            // OFF → ON
-            BarrierVisibility.setEnabledWithRendererReload(true);
-            BarrierVisibility.setRangeEnabledWithRendererReload(false);
-            BarrierVisibility.setAimedOnlyWithRendererReload(false);
+            if (glassMode) {
+                BarrierVisibility.setGlassEnabledWithRendererReload(true);
+                BarrierVisibility.setGlassRangeEnabledWithRendererReload(false);
+                BarrierVisibility.setGlassAimedOnlyWithRendererReload(false);
+            } else {
+                BarrierVisibility.setEnabledWithRendererReload(true);
+                BarrierVisibility.setRangeEnabledWithRendererReload(false);
+                BarrierVisibility.setAimedOnlyWithRendererReload(false);
+            }
         } else if (wasOn && !near && !aimed) {
-            // ON → Nearby only
-            BarrierVisibility.setRangeEnabledWithRendererReload(true);
-            BarrierVisibility.setAimedOnlyWithRendererReload(false);
+            if (glassMode) {
+                BarrierVisibility.setGlassRangeEnabledWithRendererReload(true);
+                BarrierVisibility.setGlassAimedOnlyWithRendererReload(false);
+            } else {
+                BarrierVisibility.setRangeEnabledWithRendererReload(true);
+                BarrierVisibility.setAimedOnlyWithRendererReload(false);
+            }
         } else if (near && !aimed) {
-            // Nearby only → Aimed only
-            BarrierVisibility.setRangeEnabledWithRendererReload(false);
-            BarrierVisibility.setAimedOnlyWithRendererReload(true);
+            if (glassMode) {
+                BarrierVisibility.setGlassRangeEnabledWithRendererReload(false);
+                BarrierVisibility.setGlassAimedOnlyWithRendererReload(true);
+            } else {
+                BarrierVisibility.setRangeEnabledWithRendererReload(false);
+                BarrierVisibility.setAimedOnlyWithRendererReload(true);
+            }
         } else {
-            // Aimed only → OFF
-            BarrierVisibility.setEnabledWithRendererReload(false);
-            BarrierVisibility.setRangeEnabledWithRendererReload(false);
-            BarrierVisibility.setAimedOnlyWithRendererReload(false);
+            if (glassMode) {
+                BarrierVisibility.setGlassEnabledWithRendererReload(false);
+                BarrierVisibility.setGlassRangeEnabledWithRendererReload(false);
+                BarrierVisibility.setGlassAimedOnlyWithRendererReload(false);
+            } else {
+                BarrierVisibility.setEnabledWithRendererReload(false);
+                BarrierVisibility.setRangeEnabledWithRendererReload(false);
+                BarrierVisibility.setAimedOnlyWithRendererReload(false);
+            }
         }
         ScaledResolution sr = new ScaledResolution(mc);
         refreshStringsAndStates();
         relayoutButtons(sr.getScaledWidth() / 2, sr.getScaledHeight() / 2);
-        boolean nowOn = ConfigManager.isBarrierVisibilityEnabled();
+        boolean nowOn = isBlockEnabled();
         if (nowOn != wasOn) {
             enabledOverlays.onToggled("main", nowOn);
         }
@@ -374,8 +432,7 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
     public void mouseClicked(int mouseX, int mouseY, int mouseButton) throws IOException {
         if (capturingKeybind) {
             int code = -(mouseButton + 1);
-            ConfigManager.setBarrierVisibilityKeyCode(code);
-            GomodKeybinds.applyBarrierVisibilityKeyCode(code);
+            applyCapturedKeyCode(code);
             capturingKeybind = false;
             keybindButton.displayString = getKeybindText();
             return;
@@ -448,7 +505,11 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
             return;
         }
         int v = rangeSlider.getValue();
-        if (v != ConfigManager.getBarrierVisibilityRange()) {
+        if (glassMode) {
+            if (v != ConfigManager.getGlassVisibilityRange()) {
+                BarrierVisibility.setGlassRangeWithRendererReload(v);
+            }
+        } else if (v != ConfigManager.getBarrierVisibilityRange()) {
             BarrierVisibility.setRangeWithRendererReload(v);
         }
     }
@@ -459,7 +520,11 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         }
         syncingOutlineColor = true;
         int argb = 0xFF000000 | (rgb & 0x00FFFFFF);
-        BarrierVisibility.setOutlineColorWithRendererReload(argb);
+        if (glassMode) {
+            BarrierVisibility.setGlassOutlineColorWithRendererReload(argb);
+        } else {
+            BarrierVisibility.setOutlineColorWithRendererReload(argb);
+        }
         hueSlider.syncFromRgb(rgb & 0x00FFFFFF);
         syncingOutlineColor = false;
     }
@@ -470,7 +535,12 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         }
         syncingOutlineColor = true;
         int rgb = hueSlider.getRgb();
-        BarrierVisibility.setOutlineColorWithRendererReload(0xFF000000 | rgb);
+        int argb = 0xFF000000 | rgb;
+        if (glassMode) {
+            BarrierVisibility.setGlassOutlineColorWithRendererReload(argb);
+        } else {
+            BarrierVisibility.setOutlineColorWithRendererReload(argb);
+        }
         outlineColorPicker.syncFromRgb(rgb);
         syncingOutlineColor = false;
     }
@@ -482,20 +552,33 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         int v = opacitySlider.getValue();
         // Always re-upload: config can match the slider while the atlas was reset (resource reload)
         // or a previous apply failed, which made opacity look stuck at 100%.
-        BarrierVisibility.setOpacityPercentWithRendererReload(v);
+        if (glassMode) {
+            BarrierVisibility.setGlassOpacityPercentWithRendererReload(v);
+        } else {
+            BarrierVisibility.setOpacityPercentWithRendererReload(v);
+        }
     }
 
     @Override
     public void keyTyped(char typedChar, int keyCode) throws IOException {
         if (capturingKeybind) {
             int code = (keyCode == 1) ? 0 : keyCode;
-            ConfigManager.setBarrierVisibilityKeyCode(code);
-            GomodKeybinds.applyBarrierVisibilityKeyCode(code);
+            applyCapturedKeyCode(code);
             capturingKeybind = false;
             keybindButton.displayString = getKeybindText();
             return;
         }
         super.keyTyped(typedChar, keyCode);
+    }
+
+    private void applyCapturedKeyCode(int code) {
+        if (glassMode) {
+            ConfigManager.setGlassVisibilityKeyCode(code);
+            GomodKeybinds.applyGlassVisibilityKeyCode(code);
+        } else {
+            ConfigManager.setBarrierVisibilityKeyCode(code);
+            GomodKeybinds.applyBarrierVisibilityKeyCode(code);
+        }
     }
 
     @Override
@@ -508,22 +591,59 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
         return false;
     }
 
+    private boolean isBlockEnabled() {
+        return glassMode ? ConfigManager.isGlassVisibilityEnabled() : ConfigManager.isBarrierVisibilityEnabled();
+    }
+
+    private boolean isRangeEnabled() {
+        return glassMode ? ConfigManager.isGlassVisibilityRangeEnabled() : ConfigManager.isBarrierVisibilityRangeEnabled();
+    }
+
+    private boolean isAimedOnly() {
+        return glassMode ? ConfigManager.isGlassVisibilityAimedOnly() : ConfigManager.isBarrierVisibilityAimedOnly();
+    }
+
+    private int getConfiguredRange() {
+        return glassMode ? ConfigManager.getGlassVisibilityRange() : ConfigManager.getBarrierVisibilityRange();
+    }
+
+    private int getConfiguredOpacityPercent() {
+        return glassMode
+                ? ConfigManager.getGlassVisibilityOpacityPercent()
+                : ConfigManager.getBarrierVisibilityOpacityPercent();
+    }
+
+    private int getOutlineColorArgb() {
+        return glassMode ? ConfigManager.getGlassOutlineColorArgb() : ConfigManager.getBarrierOutlineColorArgb();
+    }
+
+    private String getColorLabelPrefix() {
+        return glassMode ? "Glass color" : "Barrier color";
+    }
+
+    private String getOpacityLabelPrefix() {
+        return glassMode ? "Glass opacity" : "Barrier opacity";
+    }
+
     private String getToggleText() {
-        if (!ConfigManager.isBarrierVisibilityEnabled()) {
-            return "Show barrier blocks: " + EnumChatFormatting.RED + "OFF";
+        String label = glassMode ? "Show glass blocks: " : "Show barrier blocks: ";
+        if (!isBlockEnabled()) {
+            return label + EnumChatFormatting.RED + "OFF";
         }
-        if (ConfigManager.isBarrierVisibilityAimedOnly()) {
-            return "Show barrier blocks: " + EnumChatFormatting.GOLD + "Aimed only";
+        if (isAimedOnly()) {
+            return label + EnumChatFormatting.GOLD + "Aimed only";
         }
-        if (ConfigManager.isBarrierVisibilityRangeEnabled()) {
-            return "Show barrier blocks: " + EnumChatFormatting.AQUA + "Nearby only";
+        if (isRangeEnabled()) {
+            return label + EnumChatFormatting.AQUA + "Nearby only";
         }
-        return "Show barrier blocks: " + EnumChatFormatting.GREEN + "ON"
+        return label + EnumChatFormatting.GREEN + "ON"
                 + EnumChatFormatting.DARK_GRAY + " [STATIC]";
     }
 
     private String getCursorText() {
-        boolean on = ConfigManager.isBarrierVisibilityShowAtCursor();
+        boolean on = glassMode
+                ? ConfigManager.isGlassVisibilityShowAtCursor()
+                : ConfigManager.isBarrierVisibilityShowAtCursor();
         return "Reveal by aiming: "
                 + (on ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
     }
@@ -536,7 +656,9 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
     }
 
     private String getKeybindText() {
-        int code = ConfigManager.getBarrierVisibilityKeyCode();
+        int code = glassMode
+                ? ConfigManager.getGlassVisibilityKeyCode()
+                : ConfigManager.getBarrierVisibilityKeyCode();
         if (code == 0) {
             return "Key: " + EnumChatFormatting.WHITE + "NONE";
         }
@@ -552,13 +674,20 @@ public class BarrierVisibilitySettingsGUI extends GuiScreen implements GomodMenu
 
 /**
  * Texture row button — paints "Texture: " in the normal button color, then the style title
- * (Vanilla / Edge outline) in the configured barrier color so the selected color is visible
+ * (Vanilla / Edge outline) in the configured block color so the selected color is visible
  * for either texture style.
  */
 class BarrierStyleButton extends GuiButton {
 
-    BarrierStyleButton(int id, int x, int y, int w, int h) {
+    private boolean glassMode;
+
+    BarrierStyleButton(int id, int x, int y, int w, int h, boolean glassMode) {
         super(id, x, y, w, h, "");
+        this.glassMode = glassMode;
+    }
+
+    void setGlassMode(boolean glassMode) {
+        this.glassMode = glassMode;
     }
 
     @Override
@@ -572,7 +701,9 @@ class BarrierStyleButton extends GuiButton {
         super.drawButton(mc, mouseX, mouseY);
         this.displayString = saved;
 
-        String id = ConfigManager.getBarrierVisibilityStyle();
+        String id = glassMode
+                ? ConfigManager.getGlassVisibilityStyle()
+                : ConfigManager.getBarrierVisibilityStyle();
         String title = BarrierVisibilityStyles.getTitle(id);
         boolean outline = !BarrierVisibilityStyles.isFull(id);
         String prefix = "Texture: ";
@@ -581,8 +712,10 @@ class BarrierStyleButton extends GuiButton {
                 && mouseX < this.xPosition + this.width && mouseY < this.yPosition + this.height;
         int prefixColor = !this.enabled ? 0xA0A0A0 : (hovered ? 0xFFFFA0 : 0xE0E0E0);
         // Use the picked color verbatim for both styles so Vanilla clearly previews the
-        // selected barrier tint too.
-        int titleColor = ConfigManager.getBarrierOutlineColorArgb() & 0x00FFFFFF;
+        // selected block tint too.
+        int titleColor = (glassMode
+                ? ConfigManager.getGlassOutlineColorArgb()
+                : ConfigManager.getBarrierOutlineColorArgb()) & 0x00FFFFFF;
         if (!this.enabled) {
             // Match the muted look of disabled vanilla buttons.
             titleColor = mix(titleColor, 0x808080, 0.55f);
@@ -591,11 +724,6 @@ class BarrierStyleButton extends GuiButton {
         int prefixWidth = mc.fontRendererObj.getStringWidth(prefix);
         int titleWidth = mc.fontRendererObj.getStringWidth(title);
 
-        // For the Vanilla (FULL) style, slot a small barrier-block icon AFTER the
-        // "Vanilla" word as a quick visual hint of the picked style. The atlas already
-        // carries the X texture in this mode (procedural outline only overrides it when
-        // OUTLINE is active), so the item renderer paints the expected red-X glyph here
-        // for free.
         boolean showIcon = !outline;
         int iconSize = 16;
         int iconGap = 3;
@@ -617,7 +745,8 @@ class BarrierStyleButton extends GuiButton {
             int iconY = this.yPosition + (this.height - iconSize) / 2;
             try {
                 RenderHelper.enableGUIStandardItemLighting();
-                mc.getRenderItem().renderItemIntoGUI(new ItemStack(Blocks.barrier), cursor, iconY);
+                mc.getRenderItem().renderItemIntoGUI(
+                        new ItemStack(glassMode ? Blocks.glass : Blocks.barrier), cursor, iconY);
                 RenderHelper.disableStandardItemLighting();
             } catch (Throwable ignored) {
             }
@@ -750,15 +879,25 @@ class BarrierRangeSlider extends GuiButton {
     }
 }
 
-/** Integer opacity slider (10–100%) for barrier texture alpha when visibility is on. */
+/** Integer opacity slider (10–100%) for block texture alpha when visibility is on. */
 class BarrierOpacitySlider extends BarrierRangeSlider {
 
-    BarrierOpacitySlider(int id, int x, int y, int w, int h, int min, int max, int current) {
+    private String labelPrefix;
+
+    BarrierOpacitySlider(int id, int x, int y, int w, int h, int min, int max, int current, String labelPrefix) {
         super(id, x, y, w, h, min, max, current);
+        this.labelPrefix = labelPrefix == null ? "Barrier opacity" : labelPrefix;
+        refreshLabel();
+    }
+
+    void setLabelPrefix(String labelPrefix) {
+        this.labelPrefix = labelPrefix == null ? "Barrier opacity" : labelPrefix;
+        refreshLabel();
     }
 
     @Override
     void refreshLabel() {
-        this.displayString = "Barrier opacity: " + getValue() + "%";
+        String prefix = labelPrefix == null ? "Barrier opacity" : labelPrefix;
+        this.displayString = prefix + ": " + getValue() + "%";
     }
 }

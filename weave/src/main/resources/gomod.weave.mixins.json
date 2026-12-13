@@ -49,6 +49,8 @@
     "WorldClientMixin",
     "WorldParticleMixin",
     "BlockBarrierWeaveMixin",
+    "BlockGlassMixin",
+    "BlockBreakableGlassVisibilityMixin",
     "BlockTntPreviewMixin",
     "BlockStateMapperBarrierMixin",
     "ItemInWorldMixin",

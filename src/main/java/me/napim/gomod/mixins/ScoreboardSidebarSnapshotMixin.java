@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(Scoreboard.class)
 public abstract class ScoreboardSidebarSnapshotMixin implements SidebarSnapshot.Access {
     @Unique private volatile long gomod$sidebarRevision;
+    @Unique private volatile long gomod$sidebarUpdatedNanos;
     @Unique private volatile SidebarSnapshot gomod$latestSidebar;
     @Unique private volatile SidebarSnapshot gomod$otherSidebar;
 
@@ -23,8 +24,14 @@ public abstract class ScoreboardSidebarSnapshotMixin implements SidebarSnapshot.
     }
 
     @Override
+    public long gomod$sidebarUpdatedNanos() {
+        return gomod$sidebarUpdatedNanos;
+    }
+
+    @Override
     public void gomod$invalidateSidebar() {
         gomod$sidebarRevision++;
+        gomod$sidebarUpdatedNanos = System.nanoTime();
     }
 
     @Override

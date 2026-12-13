@@ -215,9 +215,13 @@ public final class LunarColorCompatibilityTransform {
     private static boolean outfitSelectBadgeHandler(MethodNode method) {
         if ((method.access & (Opcodes.ACC_ABSTRACT | Opcodes.ACC_NATIVE)) != 0) return false;
         Type[] args = Type.getArgumentTypes(method.desc);
-        if (Type.getReturnType(method.desc) != Type.VOID_TYPE || args.length != 2) return false;
+        // Lunar may capture its service holder between the selected outfit and the response.
+        if (Type.getReturnType(method.desc) != Type.VOID_TYPE || args.length < 2 || args.length > 3) return false;
         if (args[0].getSort() != Type.OBJECT || !args[0].getInternalName().startsWith("com/moonsworth/lunar/")) return false;
-        if (!args[1].getInternalName().equals("com/lunarclient/websocket/cosmetic/v2/SelectOutfitResponse")) return false;
+        if (args.length == 3 && (args[1].getSort() != Type.OBJECT
+                || !args[1].getInternalName().startsWith("com/moonsworth/lunar/"))) return false;
+        Type response = args[args.length - 1];
+        if (!response.getDescriptor().equals("Lcom/lunarclient/websocket/cosmetic/v2/SelectOutfitResponse;")) return false;
         boolean setsBadge = false, callsEquip = false;
         for (AbstractInsnNode instruction : method.instructions) if (instruction instanceof MethodInsnNode) {
             MethodInsnNode invocation = (MethodInsnNode) instruction;

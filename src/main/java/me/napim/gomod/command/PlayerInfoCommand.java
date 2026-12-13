@@ -228,10 +228,11 @@ public class PlayerInfoCommand extends Command {
     }
 
     private static String fetchMojangUuid(String playerName) throws Exception {
-        URL mojangUrl = new URL("https://api.mojang.com/users/profiles/minecraft/" + playerName);
-        HttpURLConnection mojangConn = (HttpURLConnection) mojangUrl.openConnection();
-        mojangConn.setRequestMethod("GET");
-        JsonObject mojangResponse = new JsonParser().parse(new InputStreamReader(mojangConn.getInputStream())).getAsJsonObject();
+        JsonObject mojangResponse = me.napim.gomod.util.MojangProfileApi.fetchProfileByUsername(
+                playerName, 5000, 5000, "gomod123-playerinfo");
+        if (mojangResponse == null || !mojangResponse.has("id") || mojangResponse.get("id").isJsonNull()) {
+            throw new Exception("Player not found: " + playerName);
+        }
         return mojangResponse.get("id").getAsString();
     }
 

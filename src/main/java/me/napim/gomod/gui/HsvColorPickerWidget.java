@@ -62,6 +62,9 @@ public final class HsvColorPickerWidget {
     private static final int PANEL_GAP = 4;
     private static final int PANEL_BG_PAD = 2;
     private static final int OUTSIDE_STROKE = 1;
+    private int popupTop = Integer.MIN_VALUE;
+    private int popupRight = Integer.MAX_VALUE;
+    private int popupBottom = Integer.MAX_VALUE;
     private static final int EXPAND_ANIM_MS = 200;
 
     private int x;
@@ -309,10 +312,14 @@ public final class HsvColorPickerWidget {
     }
 
     public void drawButton(Minecraft mc, int mouseX, int mouseY) {
+        drawButton(mc, mouseX, mouseY, 1.0F);
+    }
+
+    void drawButton(Minecraft mc, int mouseX, int mouseY, float opacity) {
         if (!visible) {
             return;
         }
-        drawPickerButton(mc, mouseX, mouseY);
+        drawPickerButton(mc, mouseX, mouseY, opacity);
     }
 
     public void drawExpanded(Minecraft mc, int mouseX, int mouseY, float partialTicks) {
@@ -493,7 +500,7 @@ public final class HsvColorPickerWidget {
         return 1;
     }
 
-    private void drawPickerButton(Minecraft mc, int mouseX, int mouseY) {
+    private void drawPickerButton(Minecraft mc, int mouseX, int mouseY, float opacity) {
         boolean hovered = enabled && mouseX >= x && mouseX < x + BTN_SIZE
                 && mouseY >= y && mouseY < y + BTN_SIZE;
 
@@ -505,7 +512,7 @@ public final class HsvColorPickerWidget {
 
         int hoverState = getPickerHoverState(hovered);
         int texV = 46 + hoverState * 20;
-        float alpha = enabled ? 1f : 0.5f;
+        float alpha = opacity * (enabled ? 1f : 0.5f);
 
         GlStateManager.color(1f, 1f, 1f, alpha);
         int half = BTN_SIZE / 2;
@@ -513,11 +520,11 @@ public final class HsvColorPickerWidget {
         TEXTURE_DRAW.drawTexturedModalRect(x + half, y, 200 - half, texV, half, BTN_SIZE);
         GlStateManager.color(1f, 1f, 1f, 1f);
 
-        drawPickerColorFill();
-        drawPickerIcon(mc);
+        drawPickerColorFill(opacity);
+        drawPickerIcon(mc, opacity);
     }
 
-    private void drawPickerColorFill() {
+    private void drawPickerColorFill(float opacity) {
         int inset = 2;
         int l = x + inset;
         int t = y + inset;
@@ -527,8 +534,8 @@ public final class HsvColorPickerWidget {
         if (!enabled) {
             swatch = mixRgb(swatch, 0xFF808080, 0.45f);
         }
-        Gui.drawRect(l, t, r, b, swatch);
-        int stroke = 0xFF000000;
+        Gui.drawRect(l, t, r, b, GuiScrollFade.withOpacity(swatch, opacity));
+        int stroke = GuiScrollFade.argb(opacity, 0);
         Gui.drawRect(l - 1, t - 1, r + 1, t, stroke);
         Gui.drawRect(l - 1, b, r + 1, b + 1, stroke);
         Gui.drawRect(l - 1, t, l, b, stroke);
@@ -545,7 +552,7 @@ public final class HsvColorPickerWidget {
         return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
 
-    private void drawPickerIcon(Minecraft mc) {
+    private void drawPickerIcon(Minecraft mc, float opacity) {
         ensureIconLoaded(mc);
         int drawSize = ICON_DRAW_SIZE;
         int ix = x + (BTN_SIZE - drawSize) / 2;
@@ -559,7 +566,7 @@ public final class HsvColorPickerWidget {
                     mc.getTextureManager().bindTexture(PICKER_ICON);
                 }
                 GlStateManager.enableBlend();
-                GlStateManager.color(1f, 1f, 1f, enabled ? 0.92f : 0.5f);
+                GlStateManager.color(1f, 1f, 1f, opacity * (enabled ? 0.92f : 0.5f));
                 Gui.drawScaledCustomSizeModalRect(ix, iy, 0, 0, iconSrcW, iconSrcH,
                         drawSize, drawSize, iconSrcW, iconSrcH);
                 GlStateManager.color(1f, 1f, 1f, 1f);
@@ -573,6 +580,13 @@ public final class HsvColorPickerWidget {
         return pickerW() + HUE_W + 6;
     }
 
+    void setPopupViewport(int top, int right, int bottom) {
+        int margin = PANEL_BG_PAD + OUTSIDE_STROKE;
+        popupTop = top + margin;
+        popupRight = right - margin;
+        popupBottom = bottom - margin;
+    }
+
     private int panelX() {
         if (inlineMode) {
             return inlinePanelX;
@@ -580,8 +594,9 @@ public final class HsvColorPickerWidget {
         if (expandBelow) {
             return Math.max(PANEL_GAP, x + BTN_SIZE - panelWidth());
         }
-        if (expandToRight) {
-            return x + BTN_SIZE + PANEL_GAP;
+        int rightSide = x + BTN_SIZE + PANEL_GAP;
+        if (expandToRight && rightSide + panelWidth() <= popupRight) {
+            return rightSide;
         }
         return x - panelWidth() - PANEL_GAP;
     }
@@ -593,7 +608,7 @@ public final class HsvColorPickerWidget {
         if (expandBelow) {
             return y + BTN_SIZE + PANEL_GAP;
         }
-        return y;
+        return Math.max(popupTop, Math.min(y, popupBottom - pickerH()));
     }
 
     private void drawExpandedPicker(Minecraft mc) {

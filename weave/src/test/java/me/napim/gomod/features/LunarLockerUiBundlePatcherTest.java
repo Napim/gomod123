@@ -226,11 +226,12 @@ public class LunarLockerUiBundlePatcherTest {
             }
             assertTrue("No Locker slider export in " + cache.getFileName(),
                     LunarLockerUiBundlePatcher.findChunkedSliderExport(slider) != null);
+            String originalIndex5 = readUtf8(index5);
             String patchedIndex5 = LunarLockerUiBundlePatcher.transformChunkedNametagLogoColorIndex5(
                     LunarLockerUiBundlePatcher.transformChunkedBadgeStudioIndex5(
                             LunarLockerUiBundlePatcher.transformChunkedLockerExtrasIndex5(
                                     LunarLockerUiBundlePatcher.transformChunkedCosmeticAppearanceIndex5(
-                                            readUtf8(index5), fragment),
+                                            originalIndex5, fragment),
                                     extrasFragment),
                             badgeStudioFragment),
                     nametagLogoColorFragment);
@@ -251,7 +252,16 @@ public class LunarLockerUiBundlePatcherTest {
                 assertTrue(patchedIndex5.contains("\"data-gomod-nametag-logo-color\":\"v4-chunked\""));
                 assertTrue(patchedIndex5.contains("GomodNametagLogoColorSection,{searchText:"));
                 assertTrue(patchedIndex5.contains("GomodUseNametagLogoColor("));
-                assertTrue(patchedIndex5.contains("label:\"None\",selected:0==="));
+                String nativeNoneAction = ".lunarPlus.hidePlus()";
+                if (originalIndex5.contains("noneLabel:") && originalIndex5.contains(nativeNoneAction)) {
+                    assertTrue("Native Lunar+ None tile changed in " + cache.getFileName(),
+                            patchedIndex5.contains("noneLabel:") && patchedIndex5.contains(nativeNoneAction));
+                    assertFalse("Duplicate Lunar+ None tile in " + cache.getFileName(),
+                            patchedIndex5.contains("\"GOMOD_NO_PLUS\""));
+                } else {
+                    assertTrue("Missing Lunar+ None fallback in " + cache.getFileName(),
+                            patchedIndex5.contains("label:\"None\",selected:0==="));
+                }
                 assertTrue(patchedIndex5.contains("hasChanges&&i.jsx(Button,{type:\"secondary\",stretch:!1,size:\"sm\",text:\"Cancel\""));
                 assertTrue(patchedIndex5.contains("className:\"nametagTour4\""));
                 assertTrue(patchedIndex5.contains(",scrollable:!1,"));

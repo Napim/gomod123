@@ -487,7 +487,7 @@ public class KillCounterSettingsGUI extends GuiScreen implements GomodMenuKeyboa
     private void drawScrollableSettingLabels(int labelX, int rowStartY, int killEffectRowY,
                                              int visibleTop, int visibleBottom) {
         drawSettingLabelLeftColumn("Kill counter", labelX, rowStartY, visibleTop, visibleBottom);
-        drawSettingLabelLeftColumn("TAB list sort (SOLO only)", labelX, rowStartY + 30, visibleTop, visibleBottom);
+        drawSettingLabelLeftColumn("TAB list sort (Solo / Teams pregame)", labelX, rowStartY + 30, visibleTop, visibleBottom);
         drawSettingLabelLeftColumn("Sort by DIST (TEAMS)", labelX, rowStartY + 60, visibleTop, visibleBottom);
         drawSettingLabelLeftColumn("Stats display", labelX, rowStartY + 90, visibleTop, visibleBottom);
         drawSettingLabelLeftColumn("Better player format", labelX, rowStartY + 120, visibleTop, visibleBottom);

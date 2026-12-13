@@ -5,6 +5,7 @@ import me.napim.gomod.features.LocalMobDisguise;
 import me.napim.gomod.features.PlayersPlayMode;
 import me.napim.gomod.features.RoleplayMode;
 import me.napim.gomod.features.SelfOpacity;
+import me.napim.gomod.features.SpectatorHotbar;
 import me.napim.gomod.features.VisibleSpecs;
 import me.napim.gomod.features.WaterClarity;
 import net.minecraft.block.material.Material;
@@ -19,6 +20,7 @@ import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.player.InventoryPlayer;
 import org.lwjgl.opengl.GL11;
 import net.minecraft.item.ItemStack;
 import net.minecraft.world.storage.MapData;
@@ -42,6 +44,13 @@ public class ItemRendererMixin {
     @Shadow private int equippedItemSlot;
     @Shadow private float equippedProgress;
     @Shadow private float prevEquippedProgress;
+
+    @Redirect(method = "updateEquippedItem", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/entity/player/InventoryPlayer;getCurrentItem()Lnet/minecraft/item/ItemStack;"))
+    private ItemStack gomod$renderSpectatorHotbarIcon(InventoryPlayer inventory) {
+        ItemStack icon = SpectatorHotbar.heldIcon(inventory.player);
+        return icon != null ? icon : inventory.getCurrentItem();
+    }
 
     private Entity gomod$savedViewEntity = null;
     private EntityPlayerSP gomod$savedLocalPlayer = null;

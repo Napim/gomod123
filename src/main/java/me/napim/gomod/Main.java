@@ -12,6 +12,7 @@ import net.weavemc.loader.api.command.Command;
 import net.weavemc.loader.api.command.CommandBus;
 import net.weavemc.loader.api.event.ChatReceivedEvent;
 import net.weavemc.loader.api.event.EventBus;
+import net.weavemc.loader.api.event.MouseEvent;
 import net.weavemc.loader.api.event.SubscribeEvent;
 
 public class Main implements ModInitializer {
@@ -66,6 +67,7 @@ public class Main implements ModInitializer {
         EventBus.subscribe(this.aiChatHandler);
         EventBus.subscribe(this.teamInviteResponseHandler);
         EventBus.subscribe(this.teamInviteNotifier);
+        EventBus.subscribe(new AutoTeamInvite());
         if (GomodInternalFeatures.isEnabled()) EventBus.subscribe(new DisguiseKiller());
         EventBus.subscribe(this.killCounter);
         EventBus.subscribe(this.blitzSoloExtendedResults);
@@ -342,11 +344,24 @@ public class Main implements ModInitializer {
     }
 
     @SubscribeEvent
+    public void onSpectatorHotbarMouse(MouseEvent event) {
+        if (!event.isCancelled() && SpectatorHotbar.handleUseMouseButton(
+                Minecraft.getMinecraft(), event.getButton(), event.getButtonState())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @SubscribeEvent
     public void onChatReceived(ChatReceivedEvent event) {
         PlayerTarget.onChatReceived(event);
         try {
             if (event != null && event.getMessage() != null) {
                 String unformatted = event.getMessage().getUnformattedText();
+                me.napim.gomod.features.ChestGifts.observeReward(unformatted);
+                if (me.napim.gomod.features.ChestGifts.shouldHideMessage(unformatted)) {
+                    event.setCancelled(true);
+                    return;
+                }
                 CageChestOverlay.onChatMessage(unformatted);
                 me.napim.gomod.features.NickRenamedItemScanner.onChatMessage(unformatted);
             }

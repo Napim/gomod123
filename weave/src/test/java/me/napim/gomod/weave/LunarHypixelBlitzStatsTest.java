@@ -46,11 +46,11 @@ public final class LunarHypixelBlitzStatsTest {
         assertTrue(LunarHypixelBlitzStatsBridge.shouldStartBlitzSessionInternal(model,
                 "Blitz Survival Games", "WAITING", world, "blitzsg", false, false, "solo_normal", 1000L));
         assertEquals("NONE", LunarHypixelBlitzStatsBridge.classifyBlitzEventInternal(model,
-                "WinnerFox was killed by Steve!", world, "blitzsg", "LocalPlayer", "solo_normal", 2000L));
+                "WinnerFox was killed by Steve!", world, "blitzsg", () -> "LocalPlayer", "solo_normal", 2000L));
         assertEquals("NONE", LunarHypixelBlitzStatsBridge.classifyBlitzEventInternal(model,
-                "Winner was killed by Steve!", world, "blitzsg", "LocalPlayer", "solo_normal", 2500L));
+                "Winner was killed by Steve!", world, "blitzsg", () -> "LocalPlayer", "solo_normal", 2500L));
         assertEquals("WIN", LunarHypixelBlitzStatsBridge.classifyBlitzEventInternal(model,
-                "Winner - LocalPlayer (Pigman X)", world, "blitzsg", "LocalPlayer", "solo_normal", 3000L));
+                "Winner - LocalPlayer (Pigman X)", world, "blitzsg", () -> "LocalPlayer", "solo_normal", 3000L));
     }
 
     @Test
@@ -123,7 +123,7 @@ public final class LunarHypixelBlitzStatsTest {
 
     @Test
     public void realLunarJarTransformsCleanlyWhenPresent() throws Exception {
-        File lunarJar = new File("C:/Users/admin0/.lunarclient/offline/multiver/lunar.jar");
+        File lunarJar = new File(System.getProperty("user.home"), ".lunarclient/offline/multiver/lunar.jar");
         if (!lunarJar.isFile()) return;
 
         List<String> transformedNames = new ArrayList<>();
@@ -245,6 +245,8 @@ public final class LunarHypixelBlitzStatsTest {
                 readStaticString("modelBaseGameIdField"));
         assertNotNull("modelBaseChildField must be resolved structurally",
                 readStaticString("modelBaseChildField"));
+        assertNotNull("The shared native win/loss latch must be resolved structurally",
+                readStaticString("nativeResultLatchMethod"));
         assertNotNull("eventEnumClassName must be resolved structurally",
                 readStaticString("eventEnumClassName"));
     }
@@ -519,6 +521,161 @@ public final class LunarHypixelBlitzStatsTest {
     }
 
     @Test
+    public void boostedWinBonusCountsBeforeTheNickedWinnerAnnouncement() {
+        SessionHarness s = new SessionHarness("LocalPlayer");
+        long t = 4_500_000L;
+        s.enterBlitzPregame("mini42T", "solo_normal", t);
+        s.chat("Blitz Survival Games", t += 30_000L);
+        s.chat("You damaged Opponent for 0% before killing them!", t += 30_000L);
+        s.chat("+1040 coins! (Triple Coins + EXP, BoosterPlayer's Network Booster) (Win Bonus)", t);
+        s.chat("Winner - [VIP+] NickedPlayer (Troll XII)", t += 3_000L);
+
+        assertEquals(1, s.games);
+        assertEquals(1, s.wins);
+        assertEquals(0, s.losses);
+        assertEquals(1, s.kills);
+    }
+
+    @Test
+    public void soloDeathRecordsOneLossAndStillAcceptsPosthumousKillsBeforeTheSummary() {
+        SessionHarness s = new SessionHarness("LocalPlayer");
+        long t = 4_600_000L;
+        s.enterBlitzPregame("mini43T", "solo_normal", t);
+        s.chat("Blitz Survival Games", t += 30_000L);
+        s.chat("You were killed by Opponent with their Meatmaster X kit!", t += 30_000L);
+        assertEquals(1, s.losses);
+
+        s.chat("You damaged Opponent for 100% before killing them!", t += 3_000L);
+        s.chat("Opponent was killed by LocalPlayer!", t);
+        s.chat("Blitz Survival Games", t += 3_000L);
+        s.chat("Winner - OtherPlayer (Wolftamer X)", t);
+        s.chat("You damaged DifferentOpponent for 100% before killing them!", t += 1_000L);
+
+        assertEquals(1, s.kills);
+        assertEquals(1, s.deaths);
+        assertEquals(1, s.games);
+        assertEquals(0, s.wins);
+        assertEquals(1, s.losses);
+    }
+
+    @Test
+    public void gulchDrawFinishesOneGameBeforeTheNextQueue() {
+        SessionHarness s = new SessionHarness("864KD");
+        long t = 5_000_000L;
+        s.enterBlitzPregame("mini16AD", "solo_normal", t);
+        s.chat("Blitz Survival Games", t += 20_000L);
+        s.chat("You damaged retiredhalo for 39% before killing them!", t += 449_000L);
+        s.chat("retiredhalo was killed by 864KD!", t);
+        s.chat("Blitz Survival Games", t);
+        s.chat("                               Winner - DRAW!", t);
+        s.chat("\u00a76Winner - \u00a7eDRAW!", t);
+        s.chat("1st - [MVP++] 864KD (Archer X) - 5 Kills", t);
+        s.enterBlitzPregame("mini76DJ", "solo_normal", t + 2_000L);
+
+        assertEquals(1, s.draws);
+        assertEquals(1, s.games);
+        assertEquals(0, s.wins);
+        assertEquals(0, s.losses);
+        assertEquals(1, s.kills);
+    }
+
+    @Test
+    public void drawSummaryRequiresAnUndecidedBlitzMatch() {
+        SessionHarness s = new SessionHarness("LocalPlayer");
+        long t = 6_000_000L;
+        s.enterNonBlitzGame("mini101AD", "SKYWARS", "skywars", t);
+        s.chat("Winner - DRAW!", t += 1_000L);
+        s.enterBlitzPregame("mini102AD", "solo_normal", t += 1_000L);
+        s.chat("Winner - DRAW!", t += 1_000L);
+        assertEquals("WAITING", s.state);
+        s.chat("Blitz Survival Games", t += 20_000L);
+        s.chat("[MVP+] OtherPlayer: Winner - DRAW!", t += 1_000L);
+        assertEquals("RUNNING", s.state);
+        s.chat("You were killed by OtherPlayer!", t += 20_000L);
+        s.chat("Winner - DRAW!", t += 30_000L);
+
+        assertEquals(0, s.draws);
+        assertEquals(1, s.games);
+        assertEquals(1, s.losses);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void drawUsesTheNativeSessionCounterAndResultLatch() throws Exception {
+        NativeModel blitz = new NativeModel();
+        NativeModel bedWars = new NativeModel();
+        Field constructingField = LunarHypixelBlitzStatsBridge.class.getDeclaredField("constructingBlitzModel");
+        constructingField.setAccessible(true);
+        ThreadLocal<Boolean> constructing = (ThreadLocal<Boolean>) constructingField.get(null);
+        try {
+            constructing.set(Boolean.TRUE);
+            LunarHypixelBlitzStatsBridge.registerBlitzModel(blitz);
+        } finally {
+            constructing.remove();
+        }
+        LunarHypixelBlitzStatsBridge.registerNativeResultLatch(NativeModel.class.getName(), "decide");
+
+        List<?> options = blitz.session.get();
+        assertEquals(3, options.size());
+        NativeCounter draws = (NativeCounter) options.get(1);
+        assertEquals("Draws", draws.getId());
+        assertEquals("Show Draws", draws.setting);
+        assertSame(draws, blitz.session.get().get(1));
+        assertEquals(2, bedWars.session.get().size());
+
+        LunarHypixelBlitzStatsBridge.finishBlitzDraw(blitz);
+        LunarHypixelBlitzStatsBridge.finishBlitzDraw(blitz);
+        LunarHypixelBlitzStatsBridge.finishBlitzDraw(bedWars);
+        assertEquals(1, draws.value);
+        assertEquals(1, blitz.session.games.value);
+        assertEquals(0, blitz.session.losses.value);
+        assertEquals(0, bedWars.session.games.value);
+        blitz.session.reset();
+        assertEquals(0, draws.value);
+    }
+
+    private static final class NativeModel {
+        final NativeSession session = new NativeSession();
+        private boolean decided;
+
+        @SuppressWarnings("unused")
+        private boolean decide() {
+            if (decided) return false;
+            decided = true;
+            session.games.increment();
+            return true;
+        }
+    }
+
+    public static final class NativeSession {
+        final NativeCounter losses = new NativeCounter("losses", "showLosses");
+        final NativeCounter games = new NativeCounter("games", "showGamesPlayed");
+
+        public String getId() { return "session"; }
+        public boolean isPersistent() { return true; }
+        public List<?> get() {
+            return LunarHypixelBlitzStatsBridge.filterBlitzStats(java.util.Arrays.asList(losses, games), this);
+        }
+        void reset() {
+            for (Object option : get()) ((NativeCounter) option).value = 0;
+        }
+    }
+
+    public static final class NativeCounter {
+        private final String id;
+        final String setting;
+        int value;
+
+        public NativeCounter(String id, String setting) {
+            this.id = id;
+            this.setting = setting;
+        }
+
+        public String getId() { return id; }
+        public void increment() { value++; }
+    }
+
+    @Test
     public void coinRewardsRequireAnActiveBlitzMatchAndTheWinBonusLine() {
         SessionHarness s = new SessionHarness("LocalPlayer");
         long t = 5_000_000L;
@@ -532,6 +689,7 @@ public final class LunarHypixelBlitzStatsTest {
         assertEquals("WAITING", s.state);
         s.chat("Blitz Survival Games", t += 30_000L);
         s.chat("+189 coins! (Kill Bonus, Participation Bonus)", t);
+        s.chat("+189 coins! (Network Booster, Win Bonus Notification)", t);
         s.chat("[VIP] OtherPlayer: +2160 coins! (Win Bonus)", t);
 
         assertEquals("RUNNING", s.state);
@@ -554,6 +712,7 @@ public final class LunarHypixelBlitzStatsTest {
         int games;
         int wins;
         int losses;
+        int draws;
         int kills;
         int deaths;
 
@@ -614,13 +773,16 @@ public final class LunarHypixelBlitzStatsTest {
             if (!"RUNNING".equals(state) && !"ENDED".equals(state)) return;
 
             String event = LunarHypixelBlitzStatsBridge.classifyBlitzEventInternal(
-                    model, raw, world, scoreboardTitle, localName, mode, now);
+                    model, raw, world, scoreboardTitle, () -> localName, mode, now);
             switch (event) {
                 case "WIN":
                     recordWin();
                     break;
                 case "LOSS":
                     recordLoss();
+                    break;
+                case "DRAW":
+                    if (tryMarkDecided()) draws++;
                     break;
                 case "KILL":
                     kills++;

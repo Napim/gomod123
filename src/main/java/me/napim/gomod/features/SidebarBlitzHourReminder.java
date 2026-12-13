@@ -1,6 +1,7 @@
 package me.napim.gomod.features;
 
 import me.napim.gomod.util.GameContext;
+import me.napim.gomod.util.SidebarSnapshot;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.play.server.S29PacketSoundEffect;
@@ -16,8 +17,10 @@ import net.weavemc.loader.api.event.TickEvent;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public final class SidebarBlitzHourReminder {
@@ -341,11 +344,16 @@ public final class SidebarBlitzHourReminder {
             return;
         }
         try {
-            if (applied != null && applied.matchesCurrent(board, objective) && hasSyntheticScore(board, objective)) {
+            if (applied != null && applied.matchesCurrent(board, objective)) {
                 return;
             }
             restoreApplied();
-            applyBlitzHourBlock(board, objective);
+            // The objective can exist before any of its server rows arrive.
+            int anchor = findKitAnchorScore(board, objective);
+            if (anchor == Integer.MIN_VALUE) {
+                return;
+            }
+            applyBlitzHourBlock(board, objective, anchor);
             ScoreboardDateHider.forceScoreboardRefresh();
         } catch (Throwable ignored) {
             restoreApplied();
@@ -374,17 +382,25 @@ public final class SidebarBlitzHourReminder {
         }
     }
 
-    private static void applyBlitzHourBlock(Scoreboard board, ScoreObjective objective) {
-        int anchorScore = findKitAnchorScore(board, objective);
+    private static void applyBlitzHourBlock(Scoreboard board, ScoreObjective objective, int anchorScore) {
         int spacerBelowScore = anchorScore + 1;
         int blitzScore = anchorScore + BLITZ_HOUR_BLOCK_SCORE_OFFSET;
         int spacerAboveScore = anchorScore + 3;
-        int bumpThreshold = anchorScore + BLITZ_HOUR_BLOCK_SCORE_OFFSET;
         boolean reuseSpacerBelow = hasExistingSpacerAtScore(board, objective, spacerBelowScore);
 
-        Set<String> skip = new HashSet<>();
-        skip.add(getFormattedSidebarLine());
-        bumpScoresAtOrAbove(board, objective, bumpThreshold, BLITZ_HOUR_BLOCK_BUMP, skip);
+        // Keep ownership of only the scores we moved. Late server rows must
+        // retain their original points when the block is moved or removed.
+        Map<Score, Integer> shifted = new IdentityHashMap<>();
+        int delta = reuseSpacerBelow ? BLITZ_HOUR_BLOCK_BUMP : BLITZ_HOUR_BLOCK_BUMP + 1;
+        for (Score score : new ArrayList<>(board.getSortedScores(objective))) {
+            if (isSidebarScoreCandidate(score) && score.getScorePoints() > anchorScore) {
+                if (reuseSpacerBelow && score.getScorePoints() == spacerBelowScore) {
+                    continue;
+                }
+                shifted.put(score, score.getScorePoints());
+                score.setScorePoints(score.getScorePoints() + delta);
+            }
+        }
 
         Set<String> usedEntries = new HashSet<>();
         String blitzEntry = getFormattedSidebarLine();
@@ -413,19 +429,20 @@ public final class SidebarBlitzHourReminder {
         board.getValueFromObjective(blitzEntry, objective).setScorePoints(blitzScore);
 
         applied = new AppliedMutation(board, objective, blitzEntry, spacerBelowEntry, spacerAboveEntry,
-                bumpThreshold, reuseSpacerBelow);
+                blitzScore, shifted, delta);
     }
 
     /**
      * Score points for the BLITZ HOUR row itself (anchor + 2), with spacer rows at anchor + 1 and anchor + 3.
      */
     public static int findBlitzHourInsertScorePoints(Scoreboard board, ScoreObjective objective) {
-        return findKitAnchorScore(board, objective) + BLITZ_HOUR_BLOCK_SCORE_OFFSET;
+        int anchor = findKitAnchorScore(board, objective);
+        return (anchor == Integer.MIN_VALUE ? 0 : anchor) + BLITZ_HOUR_BLOCK_SCORE_OFFSET;
     }
 
     private static int findKitAnchorScore(Scoreboard board, ScoreObjective objective) {
         if (board == null || objective == null) {
-            return 0;
+            return Integer.MIN_VALUE;
         }
         try {
             List<Score> sorted = new ArrayList<>(board.getSortedScores(objective));
@@ -454,7 +471,7 @@ public final class SidebarBlitzHourReminder {
             }
         } catch (Throwable ignored) {
         }
-        return 0;
+        return Integer.MIN_VALUE;
     }
 
     private static boolean hasExistingSpacerAtScore(Scoreboard board, ScoreObjective objective, int scorePoints) {
@@ -470,24 +487,6 @@ public final class SidebarBlitzHourReminder {
         } catch (Throwable ignored) {
         }
         return false;
-    }
-
-    private static void bumpScoresAtOrAbove(Scoreboard board, ScoreObjective objective, int threshold, int delta,
-            Set<String> skip) {
-        for (Score score : new ArrayList<>(board.getSortedScores(objective))) {
-            if (score == null || score.getPlayerName() == null) {
-                continue;
-            }
-            if (skip != null && skip.contains(score.getPlayerName())) {
-                continue;
-            }
-            if (isBlitzHourSidebarText(score.getPlayerName())) {
-                continue;
-            }
-            if (score.getScorePoints() >= threshold) {
-                score.setScorePoints(score.getScorePoints() + delta);
-            }
-        }
     }
 
     private static String chooseSpacerEntry(Scoreboard board, ScoreObjective objective, Set<String> used) {
@@ -546,21 +545,6 @@ public final class SidebarBlitzHourReminder {
         return true;
     }
 
-    private static boolean hasSyntheticScore(Scoreboard board, ScoreObjective objective) {
-        if (board == null || objective == null) {
-            return false;
-        }
-        try {
-            for (Score score : new ArrayList<Score>(board.getSortedScores(objective))) {
-                if (score != null && isBlitzHourSidebarText(score.getPlayerName())) {
-                    return true;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
     private static void restoreApplied() {
         AppliedMutation current = applied;
         applied = null;
@@ -573,17 +557,13 @@ public final class SidebarBlitzHourReminder {
             if (board == null || objective == null) {
                 return;
             }
-            Set<String> skip = new HashSet<>();
-            if (current.syntheticEntry != null) {
-                skip.add(current.syntheticEntry);
+            for (Map.Entry<Score, Integer> entry : current.shifted.entrySet()) {
+                Score score = entry.getKey();
+                if (score.getScorePoints() == entry.getValue() + current.delta
+                        && board.getObjectivesForEntity(score.getPlayerName()).get(objective) == score) {
+                    score.setScorePoints(entry.getValue());
+                }
             }
-            if (current.spacerBelowEntry != null) {
-                skip.add(current.spacerBelowEntry);
-            }
-            if (current.spacerAboveEntry != null) {
-                skip.add(current.spacerAboveEntry);
-            }
-            bumpScoresAtOrAbove(board, objective, current.bumpThreshold, -BLITZ_HOUR_BLOCK_BUMP, skip);
             if (current.spacerBelowEntry != null) {
                 board.removePlayerFromTeams(current.spacerBelowEntry);
                 board.removeObjectiveFromEntity(current.spacerBelowEntry, objective);
@@ -637,19 +617,51 @@ public final class SidebarBlitzHourReminder {
         private final String spacerBelowEntry;
         private final String spacerAboveEntry;
         private final int bumpThreshold;
+        private final Map<Score, Integer> shifted;
+        private final int delta;
+        private SidebarSnapshot checked;
 
         private AppliedMutation(Scoreboard board, ScoreObjective objective, String syntheticEntry,
-                String spacerBelowEntry, String spacerAboveEntry, int bumpThreshold, boolean reuseSpacerBelow) {
+                String spacerBelowEntry, String spacerAboveEntry, int bumpThreshold, Map<Score, Integer> shifted, int delta) {
             this.board = board;
             this.objective = objective;
             this.syntheticEntry = syntheticEntry;
-            this.spacerBelowEntry = reuseSpacerBelow ? null : spacerBelowEntry;
+            this.spacerBelowEntry = spacerBelowEntry;
             this.spacerAboveEntry = spacerAboveEntry;
             this.bumpThreshold = bumpThreshold;
+            this.shifted = shifted;
+            this.delta = delta;
         }
 
         private boolean matchesCurrent(Scoreboard board, ScoreObjective objective) {
-            return this.board == board && this.objective == objective;
+            if (this.board != board || this.objective != objective) {
+                return false;
+            }
+            SidebarSnapshot snapshot = SidebarSnapshot.get(board, objective);
+            if (checked == snapshot) {
+                return true;
+            }
+            Score reminder = board.getObjectivesForEntity(syntheticEntry).get(objective);
+            if (reminder == null || reminder.getScorePoints() != bumpThreshold
+                    || findKitAnchorScore(board, objective) != bumpThreshold - BLITZ_HOUR_BLOCK_SCORE_OFFSET) {
+                return false;
+            }
+            for (Score score : snapshot.scores()) {
+                if (score.getScorePoints() >= bumpThreshold - 1 && isSidebarScoreCandidate(score)
+                        && !score.getPlayerName().equals(spacerAboveEntry)
+                        && !score.getPlayerName().equals(spacerBelowEntry)) {
+                    if (score.getScorePoints() == bumpThreshold - 1 && spacerBelowEntry == null
+                            && isSidebarSpacerLine(snapshot.formatted(score))) {
+                        continue;
+                    }
+                    Integer original = shifted.get(score);
+                    if (original == null || score.getScorePoints() != original + delta) {
+                        return false;
+                    }
+                }
+            }
+            checked = snapshot;
+            return true;
         }
     }
 }

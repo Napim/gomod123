@@ -1575,7 +1575,7 @@ public class VisibleSpecs {
     }
 
     /** Hypixel's post-death sidebar can still look live; these two server-issued tools are the stable state signal. */
-    private static boolean hasBlitzSpectatorHotbar(Minecraft mc) {
+    static boolean hasBlitzSpectatorHotbar(Minecraft mc) {
         try {
             if (mc == null || mc.thePlayer == null || !isBlitzSpectatorSettingsPhase(mc)) {
                 return false;

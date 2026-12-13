@@ -141,27 +141,15 @@ public class KitPlayersManager {
     }
 
     public static String[] resolvePlayer(String username) {
-        BufferedReader reader = null;
         try {
-            URL url = new URL("https://api.mojang.com/users/profiles/minecraft/" + username);
-            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            if (conn.getResponseCode() != 200) {
-                return null;
-            }
-            reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) sb.append(line);
-            JsonObject obj = new JsonParser().parse(sb.toString()).getAsJsonObject();
-            if (obj.has("id") && obj.has("name")) {
+            JsonObject obj = me.napim.gomod.util.MojangProfileApi.fetchProfileByUsername(
+                    username, 5000, 5000, "gomod123-kitplayers");
+            if (obj != null && obj.has("id") && obj.has("name")) {
                 String uuid = obj.get("id").getAsString();
                 String correct = obj.get("name").getAsString();
                 return new String[] { correct, uuid };
             }
         } catch (Exception ignored) {
-        } finally {
-            try { if (reader != null) reader.close(); } catch (Exception ignored) {}
         }
         return null;
     }

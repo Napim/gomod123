@@ -38,7 +38,7 @@ public final class LunarBadgeSelectionTransformTest {
     private static final String LOGO_SYNC = "me/napim/gomod/features/GomodLogoColorSync";
     private static final String BADGE_CATALOG = "me/napim/gomod/features/LunarCustomBadgeCatalog";
     private static final File ACTIVE_LUNAR_JAR =
-            new File("C:/Users/admin0/.lunarclient/offline/multiver/lunar.jar");
+            new File(System.getProperty("user.home"), ".lunarclient/offline/multiver/lunar.jar");
 
     @Test
     public void structuralBadgeSelectionHookMatchesArbitrarilyObfuscatedBadgeManager() {
@@ -98,10 +98,19 @@ public final class LunarBadgeSelectionTransformTest {
 
     @Test
     public void structuralOutfitSelectBadgeHookMatchesArbitrarilyObfuscatedOutfitManager() {
+        assertStructuralOutfitSelectBadgeHook("");
+    }
+
+    @Test
+    public void structuralOutfitSelectBadgeHookAcceptsCapturedServiceArgument() {
+        assertStructuralOutfitSelectBadgeHook("Lcom/moonsworth/lunar/client/RANDOM_SERVICE_PKG/RANDOM_SERVICE;");
+    }
+
+    private static void assertStructuralOutfitSelectBadgeHook(String extraParameterDescriptor) {
         String managerName = "com/moonsworth/lunar/client/RANDOM_PKG/RANDOM_OUTFIT_MGR";
         String outfitType = "com/moonsworth/lunar/client/RANDOM_OUTFIT_PKG/RANDOM_OUTFIT";
         String badgeType = "com/moonsworth/lunar/client/RANDOM_BADGE_PKG/RANDOM_BADGE";
-        byte[] raw = syntheticOutfitManager(managerName, outfitType, badgeType);
+        byte[] raw = syntheticOutfitManager(managerName, outfitType, badgeType, extraParameterDescriptor);
 
         assertTrue(LunarColorCompatibilityTransform.mayContain(managerName, raw));
         byte[] transformed = LunarColorCompatibilityTransform.transform(managerName, raw);
@@ -702,7 +711,8 @@ public final class LunarBadgeSelectionTransformTest {
         mv.visitEnd();
     }
 
-    private static byte[] syntheticOutfitManager(String managerName, String outfitType, String badgeType) {
+    private static byte[] syntheticOutfitManager(
+            String managerName, String outfitType, String badgeType, String extraParameterDescriptor) {
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
         cw.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, managerName, null, "java/lang/Object", null);
         cw.visitField(Opcodes.ACC_PRIVATE, "outfitsByPlayer", "Ljava/util/Map;",
@@ -735,7 +745,8 @@ public final class LunarBadgeSelectionTransformTest {
         push.visitEnd();
 
         MethodVisitor select = cw.visitMethod(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "onSelectOutfitObf",
-                "(L" + outfitType + ";Lcom/lunarclient/websocket/cosmetic/v2/SelectOutfitResponse;)V", null, null);
+                "(L" + outfitType + ";" + extraParameterDescriptor
+                        + "Lcom/lunarclient/websocket/cosmetic/v2/SelectOutfitResponse;)V", null, null);
         select.visitCode();
         Label hasBadge = new Label();
         Label setId = new Label();

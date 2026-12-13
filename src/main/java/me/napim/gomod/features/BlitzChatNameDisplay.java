@@ -26,7 +26,7 @@ public final class BlitzChatNameDisplay {
     private static final class Entry {
         int tick = Integer.MIN_VALUE;
         boolean trackedDead, localDisguise, tabFinal, nameFinal;
-        String source, visible, line;
+        String source, visible, line, nametagLine;
         String tabInput, tabOutput, nameInput, nameOutput;
         KillCounter.KillEffectTabDisplayMode tabKillEffectMode;
     }
@@ -92,7 +92,7 @@ public final class BlitzChatNameDisplay {
         if (!isActiveContext(mc)) return original;
         GameProfile source = RemoteDisguiseManager.getSourceProfile(row);
         if (source == null) return original;
-        Entry entry = entry(source, mc.thePlayer.getUniqueID().equals(source.getId()), mc);
+        Entry entry = entry(source, mc.thePlayer.getUniqueID().equals(source.getId()), true, mc);
         if (entry == null || entry.line == null) return original;
         // Dead/spectator facts can outlive the live match. Keep formatting in pregame and after GAME OVER.
         boolean liveMatch = isLiveMatchContext(mc);
@@ -118,17 +118,17 @@ public final class BlitzChatNameDisplay {
 
     public static String getNametagName(EntityPlayer player) {
         Entry entry = nametagEntry(player);
-        return entry == null ? null : entry.line;
+        return entry == null ? null : entry.nametagLine;
     }
 
     public static String decorateNametag(EntityPlayer player, String original) {
         if (original == null || original.isEmpty()) return original;
         Entry entry = nametagEntry(player);
-        if (entry == null || entry.line == null) return original;
+        if (entry == null || entry.nametagLine == null) return original;
         if (original.equals(entry.nameOutput)) return preserveFinalLabel(original, entry.nameFinal);
         if (original.equals(entry.nameInput)) return preserveFinalLabel(entry.nameOutput, entry.nameFinal);
         entry.nameInput = original;
-        String output = replaceNameSegment(original, entry.source, entry.visible, entry.line);
+        String output = replaceNameSegment(original, entry.source, entry.visible, entry.nametagLine);
         entry.nameFinal = output != original;
         return entry.nameOutput = preserveFinalLabel(output, entry.nameFinal);
     }
@@ -140,10 +140,10 @@ public final class BlitzChatNameDisplay {
                 || isLiveMatchContext(mc) && VisibleSpecs.shouldSuppressHealthNametag(player)) return null;
         NetworkPlayerInfo row = mc.getNetHandler() == null ? null : mc.getNetHandler().getPlayerInfo(player.getUniqueID());
         GameProfile source = row == null ? player.getGameProfile() : RemoteDisguiseManager.getSourceProfile(row);
-        return entry(source, player == mc.thePlayer, mc);
+        return entry(source, player == mc.thePlayer, row != null, mc);
     }
 
-    private static Entry entry(GameProfile source, boolean local, Minecraft mc) {
+    private static Entry entry(GameProfile source, boolean local, boolean inTab, Minecraft mc) {
         if (source == null || source.getId() == null || source.getName() == null) return null;
         Entry entry = LABELS.get(source.getId());
         if (entry == null) {
@@ -157,6 +157,8 @@ public final class BlitzChatNameDisplay {
         String visible = source.getName();
         String ranked;
         Integer kills;
+        boolean remoteDisguise = false;
+        boolean denicked = false;
         boolean localDisguise = (local || LocalDisguise.matchesLocalProfileFast(source))
                 && LocalDisguise.shouldApplyTabDisplayOverride();
         if (localDisguise) {
@@ -176,12 +178,14 @@ public final class BlitzChatNameDisplay {
         } else {
             LocalDisguise.RemoteDisguiseProfile target = RemoteDisguiseManager.getDisguisedTargetProfile(source);
             if (target != null) {
+                remoteDisguise = true;
                 visible = target.name;
                 kills = target.getBlitzKillCount();
                 ranked = target.hypixelChatDisplayName;
                 // Never fall back to the source account's rank or stats for an unavailable disguise target.
             } else {
                 String lookup = KillCounter.resolveTabLookupName(source.getName());
+                denicked = lookup != null && !lookup.equalsIgnoreCase(source.getName());
                 TabStatsBlitzMetrics metrics = KillEffectCommand.getCachedBlitzMetrics(lookup);
                 if (metrics == null) metrics = KillEffectCommand.getCachedBlitzMetrics(source.getName());
                 kills = metrics == null ? null : metrics.kills;
@@ -191,17 +195,35 @@ public final class BlitzChatNameDisplay {
             }
         }
         String line = ranked == null || ranked.isEmpty() ? null : formatName(kills, ranked);
+        boolean pregameLobby = GameContext.isBlitzPregameLobby(mc) && !GameContext.isBlitzCagePhaseSidebar(mc);
+        String nametagLine = resolveNametagLine(line, source.getId(), visible, pregameLobby, inTab,
+                localDisguise, remoteDisguise, denicked);
         if (entry.localDisguise != localDisguise || !java.util.Objects.equals(entry.line, line)
+                || !java.util.Objects.equals(entry.nametagLine, nametagLine)
                 || !java.util.Objects.equals(entry.visible, visible)
                 || !java.util.Objects.equals(entry.source, source.getName())) {
             entry.source = source.getName();
             entry.visible = visible;
             entry.line = line;
+            entry.nametagLine = nametagLine;
             entry.localDisguise = localDisguise;
             entry.tabInput = entry.tabOutput = entry.nameInput = entry.nameOutput = null;
             entry.tabFinal = entry.nameFinal = false;
         }
         return entry;
+    }
+
+    static String resolveNametagLine(String formattedLine, UUID profileId, String visibleName,
+                                     boolean pregameLobby, boolean inTab,
+                                     boolean localDisguise, boolean remoteDisguise, boolean denicked) {
+        if (pregameLobby && inTab && !localDisguise && !remoteDisguise
+                && profileId != null && RecentOpponentRecordOps.isGeneratedNickUuid(profileId.toString())
+                && visibleName != null && !visibleName.isEmpty()) {
+            if (!denicked || formattedLine == null || formattedLine.isEmpty()) {
+                return EnumChatFormatting.RED + visibleName + EnumChatFormatting.RESET;
+            }
+        }
+        return formattedLine;
     }
 
     private static String formatName(Integer kills, String rankedName) {
@@ -210,7 +232,7 @@ public final class BlitzChatNameDisplay {
     }
 
     /** Replace the leading rank/kill-tag chain and name; preserve DIST/TEAM tags, guild, stats and denicker suffixes. */
-    private static String replaceNameSegment(String original, String source, String visibleName, String replacement) {
+    static String replaceNameSegment(String original, String source, String visibleName, String replacement) {
         StringBuilder plain = new StringBuilder(original.length());
         int[] positions = new int[original.length()];
         for (int i = 0; i < original.length(); i++) {

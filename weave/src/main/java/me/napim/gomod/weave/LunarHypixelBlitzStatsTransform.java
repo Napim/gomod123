@@ -106,6 +106,7 @@ public final class LunarHypixelBlitzStatsTransform {
                 changed = patchBlitzHudSections(node);
             } else if (isModelBaseBytes(pool) && isModelBaseNode(node)) {
                 registerModelBaseMetadata(node);
+                registerNativeResultLatch(node);
                 changed = patchBlitzGamePresence(node) | patchBlitzNativeGameStart(node);
             } else if (isBedWarsDataModelBytes(pool) && isBedWarsDataModelNode(node)) {
                 LunarHypixelBlitzStatsBridge.registerDataModelClass(node.name);
@@ -273,6 +274,44 @@ public final class LunarHypixelBlitzStatsTransform {
     }
 
     // --- Runtime metadata registration ---
+
+    /** The native win and loss wrappers share a boolean latch which also ends the game. */
+    private static void registerNativeResultLatch(ClassNode node) {
+        String latchName = null;
+        String outcomeName = null;
+        int outcomes = 0;
+        for (MethodNode handler : node.methods) {
+            if ((handler.access & (Opcodes.ACC_FINAL | Opcodes.ACC_STATIC)) != Opcodes.ACC_FINAL
+                    || !"()V".equals(handler.desc)) continue;
+            for (AbstractInsnNode insn : handler.instructions.toArray()) {
+                if (!(insn instanceof MethodInsnNode)) continue;
+                MethodInsnNode outcome = (MethodInsnNode) insn;
+                if (!node.name.equals(outcome.owner) || !"(Z)V".equals(outcome.desc)
+                        || outcome.getOpcode() == Opcodes.INVOKESTATIC) continue;
+                AbstractInsnNode flag = previousReal(outcome);
+                int won = pushedInt(flag);
+                if (won != 0 && won != 1) continue;
+                AbstractInsnNode receiver = previousReal(flag);
+                if (!(receiver instanceof VarInsnNode) || receiver.getOpcode() != Opcodes.ALOAD
+                        || ((VarInsnNode) receiver).var != 0) continue;
+                AbstractInsnNode branch = previousReal(receiver);
+                if (branch == null || branch.getOpcode() != Opcodes.IFEQ) continue;
+                AbstractInsnNode guard = previousReal(branch);
+                if (!(guard instanceof MethodInsnNode)) continue;
+                MethodInsnNode latch = (MethodInsnNode) guard;
+                if (!node.name.equals(latch.owner) || !"()Z".equals(latch.desc)
+                        || latch.getOpcode() == Opcodes.INVOKESTATIC) continue;
+
+                int outcomeBit = 1 << won;
+                if ((outcomes & outcomeBit) != 0 || (latchName != null
+                        && (!latchName.equals(latch.name) || !outcomeName.equals(outcome.name)))) return;
+                latchName = latch.name;
+                outcomeName = outcome.name;
+                outcomes |= outcomeBit;
+            }
+        }
+        if (outcomes == 3) LunarHypixelBlitzStatsBridge.registerNativeResultLatch(node.name, latchName);
+    }
 
     private static void registerHypixelStatsMetadata(ClassNode node) {
         String gameIdField = null;

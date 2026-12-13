@@ -351,6 +351,14 @@ public final class LunarDisguiseDisplayCompatibility {
                 }
             }
             boolean hypixel = GameContext.isOnHypixel(mc);
+            if (localPlayer && hypixel && !replay) {
+                String nick = GomodPlayerNametagLabels.localServerNick(mc);
+                if (nick != null) {
+                    String before = (String) text.serialize.invoke(text.serializer, original);
+                    String after = GomodPlayerNametagLabels.localLabel(before, mc.thePlayer.getName(), nick);
+                    return before.equals(after) ? original : text.deserialize.invoke(text.serializer, after);
+                }
+            }
             String real;
             String replacement;
             Object rewritten;

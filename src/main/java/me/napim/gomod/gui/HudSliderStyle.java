@@ -41,7 +41,7 @@ public enum HudSliderStyle {
                 }
                 break;
             case VANILLA_KNOB:
-                drawVanillaKnob(fr, x, y, width, height, normalized, label);
+                drawVanillaKnob(fr, x, y, width, height, normalized, label, 1.0F);
                 break;
             case INSET_THUMB:
                 drawInsetThumb(fr, x, y, width, height, normalized, accentArgb, label);
@@ -86,26 +86,29 @@ public enum HudSliderStyle {
         Gui.drawRect(x, y + height - 1, x + width, y + height, 0xFF202020);
         Gui.drawRect(x, y, x + 1, y + height, 0xFF404040);
         Gui.drawRect(x + width - 1, y, x + width, y + height, 0xFF202020);
-        drawCenteredLabel(fr, label, x, y, width, height, 0xFFFFFFFF, true);
+        drawCenteredLabel(fr, label, x, y, width, height, 0xFFFFFFFF, 1.0F);
     }
 
-    private static void drawVanillaKnob(FontRenderer fr, int x, int y, int width, int height, float normalized,
-            String label) {
+    static void drawVanillaKnob(FontRenderer fr, int x, int y, int width, int height, float normalized,
+            String label, float opacity) {
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null) {
             return;
         }
         mc.getTextureManager().bindTexture(WIDGETS);
-        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+        GlStateManager.enableBlend();
+        GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+        GlStateManager.color(1.0F, 1.0F, 1.0F, opacity);
         int v = 46;
         int half = width / 2;
         GUI_DRAW.drawTexturedModalRect(x, y, 0, v, half, height);
         GUI_DRAW.drawTexturedModalRect(x + half, y, 200 - half, v, width - half, height);
-        int knobX = x + (int) (normalized * Math.max(0, width - 8));
+        int knobX = x + (int) (clamp01(normalized) * Math.max(0, width - 8));
         knobX = Math.min(knobX, x + width - 8);
         GUI_DRAW.drawTexturedModalRect(knobX, y, 0, 66, 4, height);
         GUI_DRAW.drawTexturedModalRect(knobX + 4, y, 196, 66, 4, height);
-        drawCenteredLabel(fr, label, x, y, width, height, 0xE0E0E0, true);
+        GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+        drawCenteredLabel(fr, label, x, y, width, height, 0xFFE0E0E0, opacity);
     }
 
     private static void drawInsetThumb(FontRenderer fr, int x, int y, int width, int height, float normalized,
@@ -133,17 +136,17 @@ public enum HudSliderStyle {
     }
 
     private static void drawCenteredLabel(FontRenderer fr, String label, int x, int y, int width, int height,
-            int color, boolean shadow) {
+            int color, float opacity) {
         if (label == null || label.isEmpty()) {
             return;
         }
         int textWidth = fr.getStringWidth(label);
         int textX = x + (width - textWidth) / 2;
         int textY = y + (height - 8) / 2;
-        if (shadow) {
-            fr.drawString(label, textX + 1, textY + 1, 0x80000000, false);
+        if (opacity >= 0.04F) {
+            fr.drawString(label, textX + 1, textY + 1, GuiScrollFade.withOpacity(0x80000000, opacity), false);
+            fr.drawString(label, textX, textY, GuiScrollFade.withOpacity(color, opacity), false);
         }
-        fr.drawString(label, textX, textY, color, false);
     }
 
     private static float clamp01(float v) {

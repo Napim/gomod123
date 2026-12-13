@@ -999,6 +999,16 @@ public abstract class GuiIngameMixin {
      * the icon on top. Hotbar HUD often has depth testing on; underlay quads use a brief {@code disableDepth} /
      * {@code depthMask(false)} window so the item pass composites on top (see {@code docs/HOTBAR_OVERLAY_DEPTH_FIX.md}).
      */
+    @Inject(method = "renderHotbarItem", at = @At("HEAD"))
+    private void gomod$spectatorIcon(int index, int x, int y, float partialTicks, EntityPlayer player, CallbackInfo ci) {
+        me.napim.gomod.features.SpectatorHotbar.drawIcon(player, index, x, y);
+    }
+
+    @Inject(method = "renderTooltip", at = @At("RETURN"))
+    private void gomod$spectatorLabel(ScaledResolution sr, float partialTicks, CallbackInfo ci) {
+        me.napim.gomod.features.SpectatorHotbar.drawLabel(sr);
+    }
+
     @Inject(method = "renderHotbarItem",
             at = @At(value = "INVOKE",
                     target = "Lnet/minecraft/client/renderer/entity/RenderItem;renderItemIntoGUI(Lnet/minecraft/item/ItemStack;II)V",

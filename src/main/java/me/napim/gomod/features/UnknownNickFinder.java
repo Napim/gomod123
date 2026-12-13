@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Set;
 import java.util.HashSet;
 import net.minecraft.client.network.NetworkPlayerInfo;
@@ -32,7 +33,7 @@ public class UnknownNickFinder {
     // Letters: Most common first (e, a, r, i, o, t, n, s, l, c...)
     // Numbers: Most common in usernames (0, 1, 3, 4, 2, 7, 5, 8, 6, 9)
     // Special: underscore (allowed in Minecraft usernames)
-    private static final char[] SEARCH_ORDER = {
+    static final char[] SEARCH_ORDER = {
         // Most common letters in Minecraft usernames
         'e', 'a', 'r', 'i', 'o', 't', 'n', 's', 'l', 'c', 
         'u', 'd', 'p', 'm', 'h', 'g', 'b', 'f', 'y', 'w', 
@@ -63,6 +64,8 @@ public class UnknownNickFinder {
     private static final int SLOWDOWN_THRESHOLD = 100; // Slow down after this many attempts
     private static final int SLOWDOWN_DELAY_INCREASE = 200; // Add 200ms after threshold
     private static char[] prioritizedSearchOrder = null; // Dynamically generated based on tab list
+    private static final Set<Character> triedAtCurrentLevel = Collections.synchronizedSet(new HashSet<Character>());
+    private static volatile long currentLevelCatalogVersion = -1L;
     
     // Result tracking
     private static String foundNickname = null;
@@ -140,20 +143,16 @@ public class UnknownNickFinder {
     }
 
     private static char[] generatePrioritizedSearchOrder(String prefix) {
-        Set<Character> tabLettersAtPosition = new HashSet<>();
-        
+        Set<String> tabNames = new HashSet<>();
+
         try {
             Minecraft mc = Minecraft.getMinecraft();
             if (mc != null && mc.getNetHandler() != null && mc.getNetHandler().getPlayerInfoMap() != null) {
                 for (NetworkPlayerInfo info : mc.getNetHandler().getPlayerInfoMap()) {
-                    if (info.getGameProfile() != null && info.getGameProfile().getName() != null) {
-                        String name = info.getGameProfile().getName().toLowerCase();
-                        
-                        // Check if this player's name matches our current prefix
-                        if (name.length() > prefix.length() && name.startsWith(prefix.toLowerCase())) {
-                            // Get the character at the position we're about to search
-                            char nextChar = name.charAt(prefix.length());
-                            tabLettersAtPosition.add(nextChar);
+                    if (info != null && info.getGameProfile() != null && info.getGameProfile().getName() != null) {
+                        String name = info.getGameProfile().getName().trim();
+                        if (!name.isEmpty()) {
+                            tabNames.add(name);
                         }
                     }
                 }
@@ -161,37 +160,18 @@ public class UnknownNickFinder {
         } catch (Exception e) {
             System.err.println("[UnknownNickFinder] Error reading tab list: " + e.getMessage());
         }
-        
-        // Build prioritized list: characters NOT matching tab positions first, then matching ones
-        List<Character> notInTab = new ArrayList<>();
-        List<Character> inTab = new ArrayList<>();
-        
-        for (char c : SEARCH_ORDER) {
-            if (tabLettersAtPosition.contains(c)) {
-                inTab.add(c);
-            } else {
-                notInTab.add(c);
-            }
+
+        Set<Character> excluded = new HashSet<>(triedAtCurrentLevel);
+        currentLevelCatalogVersion = UnknownNickFinderCatalog.getSnapshotVersion();
+        return UnknownNickFinderCatalog.buildSearchOrder(prefix, tabNames, getLocalIgn(), excluded, SEARCH_ORDER);
+    }
+
+    private static void refreshSearchOrderIfCatalogUpdated() {
+        long latestVersion = UnknownNickFinderCatalog.getSnapshotVersion();
+        if (latestVersion != currentLevelCatalogVersion) {
+            prioritizedSearchOrder = generatePrioritizedSearchOrder(currentPrefix);
+            currentCharIndex = 0;
         }
-        
-        // Combine: not in tab first, then in tab
-        List<Character> combined = new ArrayList<>();
-        combined.addAll(notInTab);
-        combined.addAll(inTab);
-        
-        // Convert to char array
-        char[] result = new char[combined.size()];
-        for (int i = 0; i < combined.size(); i++) {
-            result[i] = combined.get(i);
-        }
-        
-        // Debug output
-        if (!tabLettersAtPosition.isEmpty() && prefix.length() < 3) {
-            System.out.println("[UnknownNickFinder] At prefix '" + prefix + "', tab has letters: " + tabLettersAtPosition);
-            System.out.println("[UnknownNickFinder] Prioritizing " + notInTab.size() + " letters not matching tab");
-        }
-        
-        return result;
     }
     
     /**
@@ -235,12 +215,17 @@ public class UnknownNickFinder {
         // Reset state
         currentPrefix = "";
         currentCharIndex = 0;
+        triedAtCurrentLevel.clear();
+        currentLevelCatalogVersion = -1L;
         foundNickname = null;
         waitingForResponse = false;
         searchStartTime = System.currentTimeMillis();
         totalAttempts = 0;
         
-        // Generate prioritized search order based on tab list (starting with empty prefix)
+        // Warm up GoStats123 catalog (loads disk cache synchronously and refreshes in background if stale)
+        UnknownNickFinderCatalog.warmUpAsync();
+
+        // Generate prioritized search order based on GoStats123 DB + tab list (starting with empty prefix)
         prioritizedSearchOrder = generatePrioritizedSearchOrder("");
         
         running.set(true);
@@ -248,7 +233,13 @@ public class UnknownNickFinder {
         otherTabPlayersAtSearchStart = countOtherPlayersInTab();
 
         sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Starting Unknown Nick Finder...");
-        sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY + "Smart search: avoiding tab list players");
+        if (UnknownNickFinderCatalog.getEntryCount() > 0) {
+            sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY
+                    + "Smart search: gostats123 database");
+        } else {
+            sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY
+                    + "Smart search: loading gostats123 database (using fallback letter order)");
+        }
         
         // Perform first attempt immediately, then future attempts use delay
         performNextAttempt();
@@ -289,6 +280,8 @@ public class UnknownNickFinder {
         running.set(false);
         consecutiveHypixelLobbyTicks = 0;
         otherTabPlayersAtSearchStart = 0;
+        triedAtCurrentLevel.clear();
+        currentLevelCatalogVersion = -1L;
 
         // Cancel the current task
         if (currentTask != null && !currentTask.isDone() && !currentTask.isCancelled()) {
@@ -324,7 +317,14 @@ public class UnknownNickFinder {
         if (!running.get()) {
             return "Not running";
         }
-        return "Trying: /team " + (currentPrefix.isEmpty() ? getSearchOrder()[currentCharIndex] : currentPrefix);
+        char[] order = getSearchOrder();
+        if (!currentPrefix.isEmpty()) {
+            return "Trying: /team " + currentPrefix;
+        }
+        if (order.length == 0 || currentCharIndex < 0 || currentCharIndex >= order.length) {
+            return "Trying: /team ...";
+        }
+        return "Trying: /team " + order[currentCharIndex];
     }
     
     /**
@@ -554,9 +554,26 @@ public class UnknownNickFinder {
             completeSearch();
             return;
         }
-        
+
+        // If the GoStats123 catalog finished loading (or got new pages) while searching this prefix,
+        // switch immediately to database ordering while excluding letters already tried at this prefix.
+        refreshSearchOrderIfCatalogUpdated();
+
+        char[] order = getSearchOrder();
+        if (currentCharIndex >= order.length) {
+            if (currentPrefix.length() < maxDepth - 1) {
+                completeCurrentLevel();
+            } else {
+                completeSearch();
+            }
+            return;
+        }
+
+        char nextChar = order[currentCharIndex];
+        triedAtCurrentLevel.add(Character.toLowerCase(nextChar));
+
         // Build the attempt string
-        String attempt = currentPrefix + getSearchOrder()[currentCharIndex];
+        String attempt = currentPrefix + nextChar;
 
         // Hypixel can resolve a partial name to its owner. Do not let the finder
         // branch into or invite our own account while expanding successful prefixes.
@@ -651,6 +668,8 @@ public class UnknownNickFinder {
         // Update prefix to include the found character
         currentPrefix = foundNickname;
         currentCharIndex = 0;
+        triedAtCurrentLevel.clear();
+        currentLevelCatalogVersion = -1L;
         waitingForResponse = false;
         
         // Regenerate prioritized search order for the new depth with current prefix
@@ -705,6 +724,8 @@ public class UnknownNickFinder {
         running.set(false);
         consecutiveHypixelLobbyTicks = 0;
         otherTabPlayersAtSearchStart = 0;
+        triedAtCurrentLevel.clear();
+        currentLevelCatalogVersion = -1L;
     }
     
     /**

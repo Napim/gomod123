@@ -19,6 +19,9 @@ public final class SidebarSnapshot {
         long gomod$sidebarRevision();
         SidebarSnapshot gomod$sidebarSnapshot(ScoreObjective objective);
         void gomod$invalidateSidebar();
+        default long gomod$sidebarUpdatedNanos() {
+            return 0L;
+        }
     }
 
     private static final SidebarSnapshot EMPTY = new SidebarSnapshot(null, null, 0L);
@@ -72,6 +75,10 @@ public final class SidebarSnapshot {
 
     public static long revision(Scoreboard board) {
         return board instanceof Access ? ((Access) board).gomod$sidebarRevision() : 0L;
+    }
+
+    public static long lastUpdatedNanos(Scoreboard board) {
+        return board instanceof Access ? ((Access) board).gomod$sidebarUpdatedNanos() : 0L;
     }
 
     /** For writers that update a team field directly instead of calling the vanilla setters. */

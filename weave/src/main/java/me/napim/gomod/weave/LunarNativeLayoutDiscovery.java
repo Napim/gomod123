@@ -223,6 +223,6 @@ final class LunarNativeLayoutDiscovery {
     private static MethodNode find(ClassNode node,String name,String desc){for(MethodNode m:node.methods)if(m.name.equals(name)&&m.desc.equals(desc))return m;return null;}
     private static AbstractInsnNode next(AbstractInsnNode n){while(n!=null&&n.getOpcode()<0)n=n.getNext();return n;}
     private static ClassNode node(byte[] bytes){ClassNode n=new ClassNode();new ClassReader(bytes).accept(n,ClassReader.SKIP_DEBUG|ClassReader.SKIP_FRAMES);return n;}
-    private static boolean contains(byte[] bytes,String text){byte[] token=text.getBytes(java.nio.charset.StandardCharsets.US_ASCII);outer:for(int i=0;i<=bytes.length-token.length;i++){for(int j=0;j<token.length;j++)if(bytes[i+j]!=token[j])continue outer;return true;}return false;}
+    static boolean contains(byte[] bytes,String text){byte[] token=text.getBytes(java.nio.charset.StandardCharsets.US_ASCII);outer:for(int i=0;i<=bytes.length-token.length;i++){for(int j=0;j<token.length;j++)if(bytes[i+j]!=token[j])continue outer;return true;}return false;}
     private static IOException invalid(String reason){return new IOException("lunar-discovery-"+reason);}
 }

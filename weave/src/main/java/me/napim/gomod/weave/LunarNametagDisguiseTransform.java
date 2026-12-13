@@ -21,6 +21,7 @@ import org.objectweb.asm.tree.VarInsnNode;
 public final class LunarNametagDisguiseTransform {
     public static final String TARGET = "net/minecraft/client/renderer/entity/RendererLivingEntity";
     private static final String HELPER = "me/napim/gomod/features/LunarDisguiseDisplayCompatibility";
+    private static final String STACK = "me/napim/gomod/features/LunarNametagCompatibility";
     private static final String TEXT = "Lcom/moonsworth/lunar/lib/adventure/text/TextComponent;";
 
     private LunarNametagDisguiseTransform() { }
@@ -34,7 +35,9 @@ public final class LunarNametagDisguiseTransform {
             int matched = 0;
             int patched = 0;
             int spectatorDrawGuards = 0;
+            int killerStackHooks = 0;
             for (MethodNode method : node.methods) {
+                if (patchKillerStack(method)) killerStackHooks++;
                 if (!matchesLabel(method)) continue;
                 matched++;
                 AbstractInsnNode[] originalInstructions = method.instructions.toArray();
@@ -114,8 +117,9 @@ public final class LunarNametagDisguiseTransform {
             LunarConnectionDiagnostics.recordOnceAfterStart("disguise.lunar_native_labels_patch", className,
                     "stage=class-definition nativeLabelMethods=" + matched + " patched=" + patched
                             + " spectatorDrawGuards=" + spectatorDrawGuards
+                            + " killerStackHooks=" + killerStackHooks
                             + " expected=2 logoFlagsPreserved=true");
-            if (patched == 0) return null;
+            if (patched == 0 && killerStackHooks == 0) return null;
             ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
             node.accept(writer);
             return writer.toByteArray();
@@ -124,6 +128,38 @@ public final class LunarNametagDisguiseTransform {
                     "exception=" + error.getClass().getSimpleName());
             return null;
         }
+    }
+
+    private static boolean patchKillerStack(MethodNode method) {
+        Type[] args = Type.getArgumentTypes(method.desc);
+        if ((method.access & Opcodes.ACC_STATIC) != 0 || args.length < 4
+                || !"Lnet/minecraft/entity/EntityLivingBase;".equals(args[0].getDescriptor())
+                || args[1].getSort() != Type.DOUBLE || args[2].getSort() != Type.DOUBLE
+                || args[3].getSort() != Type.DOUBLE) return false;
+        MethodInsnNode iterator = null;
+        for (AbstractInsnNode insn : method.instructions) {
+            if (!(insn instanceof MethodInsnNode)) continue;
+            MethodInsnNode call = (MethodInsnNode) insn;
+            if (STACK.equals(call.owner) && "withKillerNametagRow".equals(call.name)) return false;
+            if (!call.owner.startsWith("com/moonsworth/lunar/") || !"getLines".equals(call.name)
+                    || !"()Ljava/util/List;".equals(call.desc)) continue;
+            AbstractInsnNode next = call.getNext();
+            while (next != null && next.getOpcode() < 0) next = next.getNext();
+            if (!(next instanceof MethodInsnNode)) continue;
+            MethodInsnNode candidate = (MethodInsnNode) next;
+            if (!"java/util/List".equals(candidate.owner) || !"iterator".equals(candidate.name)
+                    || !"()Ljava/util/Iterator;".equals(candidate.desc)) continue;
+            if (iterator != null) return false;
+            iterator = candidate;
+        }
+        if (iterator == null) return false;
+        // The list on the stack is already the event's chosen rows or Lunar's fallback.
+        InsnList addKiller = new InsnList();
+        addKiller.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        addKiller.add(new MethodInsnNode(Opcodes.INVOKESTATIC, STACK, "withKillerNametagRow",
+                "(Ljava/util/List;Ljava/lang/Object;)Ljava/util/List;", false));
+        method.instructions.insertBefore(iterator, addKiller);
+        return true;
     }
 
     private static boolean matchesLabel(MethodNode method) {

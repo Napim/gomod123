@@ -1,5 +1,6 @@
 package me.napim.gomod.features;
 
+import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.player.EntityPlayer;
@@ -9,110 +10,165 @@ import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 
 /**
- * Drives chunk re-meshing for the barrier "only visible within N blocks" feature.
+ * Drives chunk re-meshing for the barrier and glass "only visible within N blocks" features.
  *
- * <p>{@link me.napim.gomod.mixins.BlockBarrierMixin#shouldSideBeRendered} runs the actual
- * per-block distance check, but it only fires when a chunk re-meshes. The chunk mesh is
+ * <p>{@link me.napim.gomod.mixins.BlockBarrierMixin#shouldSideBeRendered} and
+ * {@link me.napim.gomod.mixins.BlockBreakableGlassVisibilityMixin} run the actual
+ * per-block distance check, but they only fire when a chunk re-meshes. The chunk mesh is
  * cached, so we tell Minecraft "re-mesh chunks around me" whenever range-mode settings
- * change or the player has moved enough to shift which barriers fall inside the radius.</p>
- *
- * <p>Visibility is binary now: a barrier is rendered iff it's inside the configured range
- * (or inside the cursor reveal cube). The previous per-block hash-dither "gradual reveal"
- * was removed at the user's request — it never gave the impression of fading because vanilla
- * chunk meshes are atomic and we can't alpha-blend individual blocks without a full custom
- * renderer. Pop-in is the honest behaviour.</p>
+ * change or the player has moved enough to shift which blocks fall inside the radius.</p>
  */
 public final class BarrierVisibilityRangeTicker {
 
-    /**
-     * Re-mesh trigger threshold. Walking moves the player ~0.215 b/tick, so 0.5² fires
-     * after ~2-3 ticks of walking. Cheaper than re-meshing every tick and the visible
-     * boundary moves in fine enough steps not to look choppy.
-     */
     private static final double MOVE_THRESHOLD_SQ = 0.5 * 0.5;
-    /** Minimum tick gap between fresh re-mesh triggers. */
     private static final int MIN_TICKS_BETWEEN_UPDATES = 3;
-
-    /**
-     * Beyond vanilla reach, do a long ray-trace ourselves (like PlayerCaller) so the
-     * cursor reveal works for far-away walls too. Capped at a sane distance to avoid
-     * walking the whole render distance every tick.
-     */
     private static final double MIN_CURSOR_RAY_DISTANCE = 512.0;
     private static final double MAX_CURSOR_RAY_DISTANCE = 2048.0;
 
     /**
-     * Half-extent (Chebyshev) of the cursor "reveal" cube. Radius 1 → 3×3×3 box
-     * matches the spec "the block I'm aiming at plus the surrounding barriers, ~3 wide".
+     * Half-extent (Chebyshev) of the cursor "reveal" cube. Radius 1 → 3×3×3 box.
      */
     public static final int CURSOR_RADIUS = 1;
 
-    /**
-     * Once the player aims away from a barrier, the revealed cube stays visible for this
-     * many milliseconds before chunks are re-meshed to hide it. Gives a soft "hold" so a
-     * shaky crosshair doesn't strobe the reveal on and off.
-     */
     private static final long CURSOR_HOLD_MS = 400L;
 
-    private static double lastX = Double.NaN;
-    private static double lastY = Double.NaN;
-    private static double lastZ = Double.NaN;
-    private static boolean lastRangeEnabled = false;
-    private static int lastRange = -1;
-    private static int ticksSinceUpdate = 0;
+    private static final class RangeTrackState {
+        double lastX = Double.NaN;
+        double lastY = Double.NaN;
+        double lastZ = Double.NaN;
+        boolean lastRangeEnabled = false;
+        int lastRange = -1;
+        int ticksSinceUpdate = 0;
 
-    /**
-     * Block the player is currently aiming at while it's a barrier — published to
-     * {@link me.napim.gomod.mixins.BlockBarrierMixin} so it can keep that block (and the
-     * Chebyshev ring of {@link #CURSOR_RADIUS} around it) rendered even when range mode
-     * would hide it. {@code null} means no override is active.
-     */
-    private static volatile BlockPos cursorTargetPos = null;
-    private static BlockPos lastCursorTargetPos = null;
-    /**
-     * Wall-clock deadline after which the current {@link #cursorTargetPos} is allowed to
-     * be cleared (i.e. the cube re-meshed to hide barriers again). {@code 0} means the
-     * player is currently aiming at a barrier and no fade-out is pending.
-     */
-    private static long cursorHoldUntilMs = 0L;
+        void invalidate() {
+            lastX = Double.NaN;
+            lastY = Double.NaN;
+            lastZ = Double.NaN;
+            lastRange = -1;
+        }
 
-    /**
-     * When {@code true}, the next {@link #clientTickEnd()} with a loaded world will call
-     * {@link #markCube} once over the whole view distance instead of forcing
-     * {@link net.minecraft.client.renderer.RenderGlobal#loadRenderers()} (which rebuilds
-     * every chunk renderer and freezes the client for several seconds).
-     */
+        void resetTo(double x, double y, double z, boolean rangeEnabled, int range) {
+            lastX = x;
+            lastY = y;
+            lastZ = z;
+            lastRangeEnabled = rangeEnabled;
+            lastRange = rangeEnabled ? range : 0;
+            ticksSinceUpdate = 0;
+        }
+    }
+
+    private static final class CursorTrackState {
+        volatile BlockPos targetPos = null;
+        BlockPos lastTargetPos = null;
+        long holdUntilMs = 0L;
+
+        void invalidate() {
+            targetPos = null;
+            lastTargetPos = null;
+            holdUntilMs = 0L;
+        }
+
+        void clear(WorldClient world) {
+            if (lastTargetPos != null && world != null) {
+                try {
+                    markCubeAt(world, lastTargetPos, CURSOR_RADIUS + 1);
+                } catch (Throwable ignored) {
+                }
+            }
+            invalidate();
+        }
+
+        void update(WorldClient world, BlockPos next, long now) {
+            BlockPos current = targetPos;
+            int pad = CURSOR_RADIUS + 1;
+            if (next != null) {
+                holdUntilMs = 0L;
+                if (!next.equals(current)) {
+                    if (current != null) {
+                        markCubeAt(world, current, pad);
+                    }
+                    markCubeAt(world, next, pad);
+                    lastTargetPos = next;
+                    targetPos = next;
+                }
+                return;
+            }
+            if (current == null) {
+                holdUntilMs = 0L;
+                return;
+            }
+            if (holdUntilMs == 0L) {
+                holdUntilMs = now + CURSOR_HOLD_MS;
+                return;
+            }
+            if (now < holdUntilMs) {
+                return;
+            }
+            markCubeAt(world, current, pad);
+            lastTargetPos = null;
+            targetPos = null;
+            holdUntilMs = 0L;
+        }
+
+        boolean isInsideCube(BlockPos pos) {
+            BlockPos cursor = targetPos;
+            if (cursor == null || pos == null) {
+                return false;
+            }
+            int adx = Math.abs(pos.getX() - cursor.getX());
+            int ady = Math.abs(pos.getY() - cursor.getY());
+            int adz = Math.abs(pos.getZ() - cursor.getZ());
+            return adx <= CURSOR_RADIUS && ady <= CURSOR_RADIUS && adz <= CURSOR_RADIUS;
+        }
+    }
+
+    private static final RangeTrackState BARRIER_RANGE = new RangeTrackState();
+    private static final RangeTrackState GLASS_RANGE = new RangeTrackState();
+    private static final CursorTrackState BARRIER_CURSOR = new CursorTrackState();
+    private static final CursorTrackState GLASS_CURSOR = new CursorTrackState();
+
     private static volatile boolean fullRemeshPending;
     private static boolean lastCageHide = false;
 
     private BarrierVisibilityRangeTicker() {}
 
-    /**
-     * Queues a one-shot dirty-mark over the client's render distance (used when master barrier
-     * visibility toggles or aimed-only mode flips). Cheap relative to {@code loadRenderers()}.
-     */
     public static void requestFullBarrierRemesh() {
         fullRemeshPending = true;
     }
 
-    /** Force a refresh on the very next tick (e.g. after toggling barrier visibility on). */
-    public static void invalidate() {
-        lastX = Double.NaN;
-        lastY = Double.NaN;
-        lastZ = Double.NaN;
-        lastRange = -1;
-        cursorTargetPos = null;
-        lastCursorTargetPos = null;
-        cursorHoldUntilMs = 0L;
+    public static void requestFullGlassRemesh() {
+        fullRemeshPending = true;
     }
 
-    /**
-     * @return the barrier block the player is currently aiming at, or {@code null} when no
-     *         cursor override is active (cursor isn't on a barrier, feature disabled, etc.).
-     *         Consumed by the barrier mixin — must remain side-effect free.
-     */
+    /** Force a barrier refresh on the next tick. */
+    public static void invalidate() {
+        BARRIER_RANGE.invalidate();
+        BARRIER_CURSOR.invalidate();
+    }
+
+    /** Force a glass refresh on the next tick. */
+    public static void invalidateGlass() {
+        GLASS_RANGE.invalidate();
+        GLASS_CURSOR.invalidate();
+    }
+
     public static BlockPos getCursorTargetPos() {
-        return cursorTargetPos;
+        return BARRIER_CURSOR.targetPos;
+    }
+
+    public static BlockPos getGlassCursorTargetPos() {
+        return GLASS_CURSOR.targetPos;
+    }
+
+    public static boolean isInsideGlassCursorReveal(BlockPos pos) {
+        if (!ConfigManager.isGlassVisibilityShowAtCursor()) {
+            return false;
+        }
+        return GLASS_CURSOR.targetPos != null && GLASS_CURSOR.isInsideCube(pos);
+    }
+
+    public static boolean isInsideGlassCursorRevealCube(BlockPos pos) {
+        return GLASS_CURSOR.isInsideCube(pos);
     }
 
     public static void clientTickEnd() {
@@ -128,14 +184,17 @@ public final class BarrierVisibilityRangeTicker {
                 fullRemeshPending = false;
                 int half = remeshHalfExtentBlocks(mc);
                 markCube(world, player, half);
-                lastX = player.posX;
-                lastY = player.posY;
-                lastZ = player.posZ;
-                lastRangeEnabled = ConfigManager.isBarrierVisibilityRangeEnabled();
-                lastRange = lastRangeEnabled ? ConfigManager.getBarrierVisibilityRange() : 0;
-                ticksSinceUpdate = 0;
+                BARRIER_RANGE.resetTo(player.posX, player.posY, player.posZ,
+                        ConfigManager.isBarrierVisibilityRangeEnabled(),
+                        ConfigManager.getBarrierVisibilityRange());
+                GLASS_RANGE.resetTo(player.posX, player.posY, player.posZ,
+                        ConfigManager.isGlassVisibilityRangeEnabled(),
+                        ConfigManager.getGlassVisibilityRange());
                 if (!BarrierVisibility.isEffectivelyEnabled()) {
-                    clearCursorTarget(world);
+                    BARRIER_CURSOR.clear(world);
+                }
+                if (!BarrierVisibility.isGlassEffectivelyEnabled()) {
+                    GLASS_CURSOR.clear(world);
                 }
                 return;
             }
@@ -145,6 +204,7 @@ public final class BarrierVisibilityRangeTicker {
                     BarrierVisibility.resetPreCageSuppress();
                 }
                 invalidate();
+                invalidateGlass();
                 return;
             }
             boolean cageHide = BarrierVisibility.isCageHideWindowActive(mc);
@@ -155,169 +215,155 @@ public final class BarrierVisibilityRangeTicker {
                     invalidate();
                 }
             }
-            if (!BarrierVisibility.isEffectivelyEnabled()) {
-                clearCursorTarget(world);
-                return;
+
+            boolean barrierOn = BarrierVisibility.isEffectivelyEnabled();
+            boolean glassOn = BarrierVisibility.isGlassEffectivelyEnabled();
+            if (!barrierOn) {
+                BARRIER_CURSOR.clear(world);
+            }
+            if (!glassOn) {
+                GLASS_CURSOR.clear(world);
             }
 
-            updateCursorTarget(mc, world);
-
-            boolean rangeEnabled = ConfigManager.isBarrierVisibilityRangeEnabled();
-            int range = rangeEnabled ? ConfigManager.getBarrierVisibilityRange() : 0;
-
-            ticksSinceUpdate++;
-
-            boolean firstRun = Double.isNaN(lastX);
-            boolean settingsChanged = rangeEnabled != lastRangeEnabled || range != lastRange;
-            boolean moved = false;
-            if (!firstRun) {
-                double dx = player.posX - lastX;
-                double dy = player.posY - lastY;
-                double dz = player.posZ - lastZ;
-                moved = dx * dx + dy * dy + dz * dz > MOVE_THRESHOLD_SQ;
-            }
-
-            if (!rangeEnabled && !settingsChanged) {
-                lastX = player.posX;
-                lastY = player.posY;
-                lastZ = player.posZ;
-                lastRangeEnabled = false;
-                lastRange = 0;
-                return;
-            }
-
-            boolean trigger = settingsChanged
-                    || firstRun
-                    || (moved && ticksSinceUpdate >= MIN_TICKS_BETWEEN_UPDATES);
-            if (!trigger) {
-                return;
-            }
-
-            // Size the dirty cube so it covers the visible radius plus padding for chunk edges.
-            int prevRange = Math.max(0, lastRange);
-            int frameRange = Math.max(prevRange, range);
-            int effectiveRange = frameRange + 2;
-            if (effectiveRange <= 0) {
-                effectiveRange = 2;
-            }
-
-            if (rangeEnabled && moved && !firstRun && !settingsChanged) {
-                // Only the thin spherical boundary changes while walking. Dirtying the two
-                // complete range volumes here used to rebuild hundreds of unaffected chunk
-                // sections every few ticks and was the main Forge-side lag source.
-                markRangeBoundary(world, lastX, lastY, lastZ, range);
-                markRangeBoundary(world, player.posX, player.posY, player.posZ, range);
+            boolean trackBarrier = barrierOn && cursorTrackingEnabled();
+            boolean trackGlass = glassOn && glassCursorTrackingEnabled();
+            long now = System.currentTimeMillis();
+            if (trackBarrier || trackGlass) {
+                TargetHit hit = nearestTargetBlockUnderCrosshair(mc, world, trackBarrier, trackGlass);
+                if (trackBarrier) {
+                    BARRIER_CURSOR.update(world, hit != null && hit.block == Blocks.barrier ? hit.pos : null, now);
+                } else if (barrierOn) {
+                    BARRIER_CURSOR.clear(world);
+                }
+                if (trackGlass) {
+                    GLASS_CURSOR.update(world, hit != null && hit.block == Blocks.glass ? hit.pos : null, now);
+                } else if (glassOn) {
+                    GLASS_CURSOR.clear(world);
+                }
             } else {
-                // First run / radius or mode change genuinely can change the whole volume.
-                markCube(world, player, effectiveRange);
+                if (barrierOn) {
+                    BARRIER_CURSOR.clear(world);
+                }
+                if (glassOn) {
+                    GLASS_CURSOR.clear(world);
+                }
             }
 
-            lastX = player.posX;
-            lastY = player.posY;
-            lastZ = player.posZ;
-            lastRangeEnabled = rangeEnabled;
-            lastRange = range;
-            ticksSinceUpdate = 0;
+            if (barrierOn) {
+                updateRangeRemesh(world, player, BARRIER_RANGE,
+                        ConfigManager.isBarrierVisibilityRangeEnabled(),
+                        ConfigManager.getBarrierVisibilityRange());
+            }
+            if (glassOn) {
+                updateRangeRemesh(world, player, GLASS_RANGE,
+                        ConfigManager.isGlassVisibilityRangeEnabled(),
+                        ConfigManager.getGlassVisibilityRange());
+            }
         } catch (Throwable ignored) {
         }
     }
 
-    /**
-     * Compute which barrier block the player is aiming at (if any), apply the
-     * {@link #CURSOR_HOLD_MS} grace window so the reveal doesn't blink off the instant the
-     * crosshair leaves, and mark the affected cubes dirty so chunks re-mesh.
-     *
-     * <p>Vanilla {@code objectMouseOver} is limited to ~5 blocks (block reach distance), so
-     * we also run a longer ray-trace ourselves. Same pattern as
-     * {@link me.napim.gomod.features.PlayerCaller}: any solid block in front blocks the ray,
-     * so we never reveal barriers through a wall.
-     */
-    private static void updateCursorTarget(Minecraft mc, WorldClient world) {
-        BlockPos next = null;
-        if (cursorTrackingEnabled()) {
-            next = nearestBarrierUnderCrosshair(mc, world);
+    private static void updateRangeRemesh(WorldClient world, EntityPlayer player, RangeTrackState state,
+                                          boolean rangeEnabled, int configuredRange) {
+        int range = rangeEnabled ? configuredRange : 0;
+        state.ticksSinceUpdate++;
+
+        boolean firstRun = Double.isNaN(state.lastX);
+        boolean settingsChanged = rangeEnabled != state.lastRangeEnabled || range != state.lastRange;
+        boolean moved = false;
+        if (!firstRun) {
+            double dx = player.posX - state.lastX;
+            double dy = player.posY - state.lastY;
+            double dz = player.posZ - state.lastZ;
+            moved = dx * dx + dy * dy + dz * dz > MOVE_THRESHOLD_SQ;
         }
 
-        long now = System.currentTimeMillis();
-        BlockPos current = cursorTargetPos;
-        int pad = CURSOR_RADIUS + 1;
-
-        if (next != null) {
-            // Actively aiming at a barrier — cancel any pending fade-out and (if the target
-            // moved) swap the reveal cube right now so the new barrier appears immediately.
-            cursorHoldUntilMs = 0L;
-            if (!next.equals(current)) {
-                if (current != null) {
-                    markCubeAt(world, current, pad);
-                }
-                markCubeAt(world, next, pad);
-                lastCursorTargetPos = next;
-                cursorTargetPos = next;
-            }
+        if (!rangeEnabled && !settingsChanged) {
+            state.lastX = player.posX;
+            state.lastY = player.posY;
+            state.lastZ = player.posZ;
+            state.lastRangeEnabled = false;
+            state.lastRange = 0;
             return;
         }
 
-        // Crosshair is no longer on a barrier.
-        if (current == null) {
-            cursorHoldUntilMs = 0L;
-            return;
-        }
-        if (cursorHoldUntilMs == 0L) {
-            // First tick the player aimed away — start the grace timer; keep the reveal alive.
-            cursorHoldUntilMs = now + CURSOR_HOLD_MS;
-            return;
-        }
-        if (now < cursorHoldUntilMs) {
-            // Still within the 0.4s hold — leave the cube revealed.
+        boolean trigger = settingsChanged
+                || firstRun
+                || (moved && state.ticksSinceUpdate >= MIN_TICKS_BETWEEN_UPDATES);
+        if (!trigger) {
             return;
         }
 
-        // Hold expired: hide the reveal cube.
-        markCubeAt(world, current, pad);
-        lastCursorTargetPos = null;
-        cursorTargetPos = null;
-        cursorHoldUntilMs = 0L;
+        int prevRange = Math.max(0, state.lastRange);
+        int frameRange = Math.max(prevRange, range);
+        int effectiveRange = frameRange + 2;
+        if (effectiveRange <= 0) {
+            effectiveRange = 2;
+        }
+
+        if (rangeEnabled && moved && !firstRun && !settingsChanged) {
+            markRangeBoundary(world, state.lastX, state.lastY, state.lastZ, range);
+            markRangeBoundary(world, player.posX, player.posY, player.posZ, range);
+        } else {
+            markCube(world, player, effectiveRange);
+        }
+
+        state.lastX = player.posX;
+        state.lastY = player.posY;
+        state.lastZ = player.posZ;
+        state.lastRangeEnabled = rangeEnabled;
+        state.lastRange = range;
+        state.ticksSinceUpdate = 0;
     }
 
-    /**
-     * Whether the cursor reveal feature could possibly fire right now. Used to skip the
-     * long ray-trace when nothing visible would change.
-     *
-     * <p>In ON mode every barrier is already rendered, so the cursor cube wouldn't
-     * change anything visible — we deliberately skip tracking there to avoid wasted
-     * chunk re-meshes around the crosshair.</p>
-     */
     private static boolean cursorTrackingEnabled() {
         if (!BarrierVisibility.isEffectivelyEnabled()) {
             return false;
         }
         if (ConfigManager.isBarrierVisibilityAimedOnly()) {
-            // In Aimed-only mode the cursor cube IS the entire reveal — always track.
             return true;
         }
         return ConfigManager.isBarrierVisibilityRangeEnabled()
                 && ConfigManager.isBarrierVisibilityShowAtCursor();
     }
 
-    private static BlockPos nearestBarrierUnderCrosshair(Minecraft mc, WorldClient world) {
-        // Fast path: vanilla already raycast for us. If the resolved block is a barrier
-        // within reach, use it without doing a second trace.
+    private static boolean glassCursorTrackingEnabled() {
+        if (!BarrierVisibility.isGlassEffectivelyEnabled()) {
+            return false;
+        }
+        if (ConfigManager.isGlassVisibilityAimedOnly()) {
+            return true;
+        }
+        return ConfigManager.isGlassVisibilityRangeEnabled()
+                && ConfigManager.isGlassVisibilityShowAtCursor();
+    }
+
+    private static final class TargetHit {
+        final BlockPos pos;
+        final Block block;
+
+        TargetHit(BlockPos pos, Block block) {
+            this.pos = pos;
+            this.block = block;
+        }
+    }
+
+    private static TargetHit nearestTargetBlockUnderCrosshair(Minecraft mc, WorldClient world,
+                                                              boolean matchBarrier, boolean matchGlass) {
         MovingObjectPosition mop = mc.objectMouseOver;
         if (mop != null && mop.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK) {
             BlockPos pos = mop.getBlockPos();
             if (pos != null) {
                 try {
-                    if (world.getBlockState(pos).getBlock() == Blocks.barrier) {
-                        return pos;
+                    Block block = world.getBlockState(pos).getBlock();
+                    if ((matchBarrier && block == Blocks.barrier) || (matchGlass && block == Blocks.glass)) {
+                        return new TargetHit(pos, block);
                     }
                 } catch (Throwable ignored) {
                 }
             }
         }
 
-        // Slow path: long manual trace so barriers past vanilla reach still trigger the
-        // override. Returns null if the first solid hit is not a barrier — we never want
-        // to reveal barriers hiding behind a regular wall.
         EntityPlayer player = mc.thePlayer;
         if (player == null) {
             return null;
@@ -331,11 +377,13 @@ public final class BarrierVisibilityRangeTicker {
                     look.yCoord * rayDistance,
                     look.zCoord * rayDistance);
             MovingObjectPosition hit = world.rayTraceBlocks(eye, end, false, true, false);
-            if (hit != null
-                    && hit.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK) {
+            if (hit != null && hit.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK) {
                 BlockPos pos = hit.getBlockPos();
-                if (pos != null && world.getBlockState(pos).getBlock() == Blocks.barrier) {
-                    return pos;
+                if (pos != null) {
+                    Block block = world.getBlockState(pos).getBlock();
+                    if ((matchBarrier && block == Blocks.barrier) || (matchGlass && block == Blocks.glass)) {
+                        return new TargetHit(pos, block);
+                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -351,18 +399,6 @@ public final class BarrierVisibilityRangeTicker {
         } catch (Throwable ignored) {
             return MIN_CURSOR_RAY_DISTANCE;
         }
-    }
-
-    private static void clearCursorTarget(WorldClient world) {
-        if (lastCursorTargetPos != null && world != null) {
-            try {
-                markCubeAt(world, lastCursorTargetPos, CURSOR_RADIUS + 1);
-            } catch (Throwable ignored) {
-            }
-        }
-        lastCursorTargetPos = null;
-        cursorTargetPos = null;
-        cursorHoldUntilMs = 0L;
     }
 
     private static void markCubeAt(WorldClient world, BlockPos center, int halfExtent) {

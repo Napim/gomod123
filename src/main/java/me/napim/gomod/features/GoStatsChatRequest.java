@@ -1,9 +1,15 @@
 package me.napim.gomod.features;
 
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Parses a locally sent GoStats mention without depending on Minecraft classes. */
 final class GoStatsChatRequest {
+    private static final Pattern MENTION_PATTERN = Pattern.compile(
+            "(?<![\\w@])@gostats(?:123)?(?![\\w@])",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS);
+
     final String question;
     final boolean privateReply;
 
@@ -47,9 +53,9 @@ final class GoStatsChatRequest {
             }
         }
 
-        String lowerMessage = message.toLowerCase(Locale.ROOT);
-        if (lowerMessage.indexOf("@gostats123") < 0) return null;
-        String question = message.replaceAll("(?i)@gostats123", "").trim();
+        Matcher mention = MENTION_PATTERN.matcher(message);
+        if (!mention.find()) return null;
+        String question = mention.replaceAll("").trim();
         return new GoStatsChatRequest(question, privateReply);
     }
 }

@@ -210,6 +210,15 @@ public final class GoStatsLeaderboardClient {
         fetchPageInternal(offset, scope, metric, kit, search, limit, filters, debugJobId, callback);
     }
 
+    static Page fetchPageBlocking(int offset, String scope, String metric,
+                                  String kit, String search, int limit,
+                                  KitFilters filters) throws Exception {
+        int safeOffset = Math.max(0, offset);
+        int safeLimit = Math.max(1, Math.min(MAX_PAGE_SIZE, limit <= 0 ? DEFAULT_PAGE_SIZE : limit));
+        return readPage(safeOffset, normalizeScope(scope), normalizeMetric(metric),
+                safeText(kit, 64), safeText(search, 64), safeLimit, filters, "", -1L, true);
+    }
+
     public interface StreamCallback {
         void onChunk(List<Player> chunk, int totalPlayers);
 
@@ -706,6 +715,9 @@ public final class GoStatsLeaderboardClient {
     /** Keeps the existing rank decoration when a just-submitted profile lacks rank metadata. */
     public static Player withRankInfoFallback(Player player, Player fallback) {
         if (player == null || fallback == null) return player;
+        if (player.rankDisplay != null && !player.rankDisplay.trim().isEmpty()) {
+            return player;
+        }
         String rankDisplay = firstNonEmpty(player.rankDisplay, fallback.rankDisplay);
         String rankTag = firstNonEmpty(player.rankTag, fallback.rankTag);
         String rankPlusColor = firstNonEmpty(player.rankPlusColor, fallback.rankPlusColor);
@@ -812,11 +824,28 @@ public final class GoStatsLeaderboardClient {
                     games, coins, timePlayed);
         }
 
+        String rankDisplay = previous.rankDisplay;
+        String rankTag = previous.rankTag;
+        int rankColor = previous.rankColor;
+        String rankPlusColor = previous.rankPlusColor;
+        String monthlyRankColor = previous.monthlyRankColor;
+        if (!HypixelPlayerRequests.blitzOnly(profile)) {
+            HypixelTabStatsRankCache.Snapshot freshRank = HypixelTabStatsRankCache.parsePlayerRank(profile);
+            if (freshRank != null) {
+                rankDisplay = freshRank.rank;
+                rankTag = "Default".equals(freshRank.rank) ? ""
+                        : "[" + ("YOUTUBER".equals(freshRank.rank) ? "YOUTUBE" : freshRank.rank) + "]";
+                rankPlusColor = freshRank.rankPlusColor;
+                monthlyRankColor = freshRank.monthlyRankColor;
+                rankColor = freshRankColorArgb(freshRank.rank, freshRank.monthlyRankColor);
+            }
+        }
+
         long observedAt = HypixelPlayerRequests.observedAt(profile);
         String fetchedAt = Instant.ofEpochMilli(observedAt > 0L ? observedAt : System.currentTimeMillis()).toString();
         Player refreshed = new Player(Math.max(1, previous.rank), uuid, username,
-                previous.rankDisplay, previous.rankTag, previous.rankColor,
-                previous.rankPlusColor, previous.monthlyRankColor,
+                rankDisplay, rankTag, rankColor,
+                rankPlusColor, monthlyRankColor,
                 fetchedAt, fetchedAt, fetchedAt, selectedKit, killCounterEnabled,
                 kills, soloKills, teamKills, wins, soloWins, teamWins, deaths, games,
                 coins, timePlayed, metricValue, level, prestige,
@@ -826,6 +855,35 @@ public final class GoStatsLeaderboardClient {
                 string(profile, "mostRecentGameType", ""));
         return withSupplementalStats(refreshed,
                 freshSupplementalStats(stats, games, normalizedScope, selectedKit));
+    }
+
+    private static int freshRankColorArgb(String rank, String monthlyRankColor) {
+        if (rank == null || rank.isEmpty() || "Default".equals(rank)) return 0xFFAAAAAA;
+        switch (rank) {
+            case "MVP++":
+                return "AQUA".equalsIgnoreCase(monthlyRankColor) ? 0xFF55FFFF : 0xFFFFAA00;
+            case "MVP+":
+            case "MVP":
+                return 0xFF55FFFF;
+            case "VIP+":
+            case "VIP":
+                return 0xFF55FF55;
+            case "YOUTUBER":
+            case "ADMIN":
+            case "OWNER":
+            case "STAFF":
+                return 0xFFFF5555;
+            case "GM":
+                return 0xFF00AA00;
+            case "MOJANG":
+            case "EVENTS":
+                return 0xFFFFAA00;
+            case "PIG+++":
+            case "INNIT":
+                return 0xFFFF55FF;
+            default:
+                return 0xFFFFFF55;
+        }
     }
 
     private static double freshOverallMetric(String metric, JsonObject stats, long kills, long wins,

@@ -54,9 +54,6 @@ public class AskForLootSettingsGUI extends GuiScreen implements GomodMenuKeyboar
     public void actionPerformed(GuiButton button) {
         if (button.id == 0) {
             awaitingKey = false;
-            if (parent instanceof MiscellaneousGUI) {
-                ((MiscellaneousGUI) parent).refreshAskForLootButtonLabel();
-            }
             mc.displayGuiScreen(parent);
             return;
         }

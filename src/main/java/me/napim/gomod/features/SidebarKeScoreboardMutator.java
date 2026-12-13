@@ -125,60 +125,43 @@ public final class SidebarKeScoreboardMutator {
                 || GameContext.isBlitzCagePhaseSidebar(mc);
     }
 
-    private static SpacerTarget findSpacerTarget(Scoreboard board, ScoreObjective objective) {
+    static SpacerTarget findSpacerTarget(Scoreboard board, ScoreObjective objective) {
         if (board == null || objective == null) {
             return null;
         }
         List<Score> visibleScores = SidebarScoreboardLayout.visibleScoresForSidebarLayout(board, objective);
-        Score previousScore = null;
-        ScorePlayerTeam previousTeam = null;
-        String previousLine = null;
-        boolean sawKitRow = false;
-        boolean kitAnchorWithoutSpacer = false;
+        // Scores run bottom-up. Taunt is encountered before Kit, and a synthetic
+        // Blitz Hour separator has no team whose prefix we can safely rewrite.
+        SpacerTarget fallback = null;
         for (int i = 0; i < visibleScores.size(); i++) {
             Score score = visibleScores.get(i);
-            if (score == null || score.getPlayerName() == null) {
-                continue;
-            }
-            ScorePlayerTeam team = board.getPlayersTeam(score.getPlayerName());
-            String line = ScorePlayerTeam.formatPlayerName(team, score.getPlayerName());
-            if (ScoreboardDateHider.isKitSidebarTextOrFragment(line)) {
-                sawKitRow = true;
-                if (previousScore != null && isSidebarSpacerLine(previousLine)) {
-                    return new SpacerTarget(previousScore, previousTeam);
+            String entry = score.getPlayerName();
+            String line = ScorePlayerTeam.formatPlayerName(board.getPlayersTeam(entry), entry);
+            if (ScoreboardDateHider.isKitSidebarTextOrFragment(line)
+                    || (SidebarTeamsLayout.isTeamAnchorLine(line)
+                    && BlitzTeamsDetector.isBlitzTeamsGame(Minecraft.getMinecraft()))) {
+                SpacerTarget below = writableSpacer(board, visibleScores, i - 1);
+                if (below != null) {
+                    return below;
                 }
-                // A genuine Kit row may not have a spacer above it; remember that for the Taunt fallback.
-                kitAnchorWithoutSpacer = true;
-            } else if ((!sawKitRow || kitAnchorWithoutSpacer) && isTauntSidebarText(line)) {
-                // If the Kit row is omitted (e.g. Hide Kit), fall back to using the spacer directly above Taunt.
-                // This keeps the intended Kit/KE/Taunt ordering (with Kit hidden) by rewriting the Taunt spacer into KE.
-                // Sidebar render order is bottom-up; prefer mutating the spacer that renders above the Taunt row.
-                if (i + 1 < visibleScores.size()) {
-                    Score nextScore = visibleScores.get(i + 1);
-                    if (nextScore != null && nextScore.getPlayerName() != null) {
-                        ScorePlayerTeam nextTeam = board.getPlayersTeam(nextScore.getPlayerName());
-                        String nextLine = ScorePlayerTeam.formatPlayerName(nextTeam, nextScore.getPlayerName());
-                        if (isSidebarSpacerLine(nextLine)) {
-                            return new SpacerTarget(nextScore, nextTeam);
-                        }
-                    }
+            } else if (isTauntSidebarText(line)) {
+                fallback = writableSpacer(board, visibleScores, i + 1);
+                if (fallback == null) {
+                    fallback = writableSpacer(board, visibleScores, i - 1);
                 }
-                if (previousScore != null && isSidebarSpacerLine(previousLine)) {
-                    return new SpacerTarget(previousScore, previousTeam);
-                }
-                continue;
-            } else if (BlitzTeamsDetector.isBlitzTeamsGame(Minecraft.getMinecraft())
-                    && SidebarTeamsLayout.isTeamAnchorLine(line)) {
-                if (previousScore != null && isSidebarSpacerLine(previousLine)) {
-                    return new SpacerTarget(previousScore, previousTeam);
-                }
-            } else {
-                previousScore = score;
-                previousTeam = team;
-                previousLine = line;
             }
         }
-        return null;
+        return fallback;
+    }
+
+    private static SpacerTarget writableSpacer(Scoreboard board, List<Score> scores, int index) {
+        if (index < 0 || index >= scores.size()) {
+            return null;
+        }
+        Score score = scores.get(index);
+        ScorePlayerTeam team = board.getPlayersTeam(score.getPlayerName());
+        return team != null && isSidebarSpacerLine(ScorePlayerTeam.formatPlayerName(team, score.getPlayerName()))
+                ? new SpacerTarget(score, team) : null;
     }
 
     private static boolean isTauntSidebarText(String text) {
@@ -298,8 +281,8 @@ public final class SidebarKeScoreboardMutator {
         return null;
     }
 
-    private static final class SpacerTarget {
-        private final Score score;
+    static final class SpacerTarget {
+        final Score score;
         private final ScorePlayerTeam team;
         private final String originalEntry;
 

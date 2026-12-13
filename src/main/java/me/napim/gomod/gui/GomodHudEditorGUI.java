@@ -720,7 +720,7 @@ public class GomodHudEditorGUI extends GuiScreen {
         }
         Rectangle deathmatchBounds = DeathmatchTimerBossBar.getHudBounds(new ScaledResolution(mc));
         int deathmatchOutlineTop = deathmatchBounds.y - 2;
-        layouts.add(new HudLayout(HudWidgetType.DEATHMATCH_TIMER_HUD, "Deathmatch Timer",
+        layouts.add(new HudLayout(HudWidgetType.DEATHMATCH_TIMER_HUD, "Blitz Event Timer",
                 deathmatchBounds.x + deathmatchBounds.width / 2, deathmatchBounds.y,
                 deathmatchBounds.x, deathmatchOutlineTop, deathmatchBounds.width,
                 deathmatchBounds.y + deathmatchBounds.height - deathmatchOutlineTop));
@@ -1477,6 +1477,10 @@ public class GomodHudEditorGUI extends GuiScreen {
             }
             if (selectedWidget == layout.type && resizingWidget == null) {
                 clearWidgetSelection();
+                return;
+            }
+            if (layout.type == HudWidgetType.DEATHMATCH_TIMER_HUD && ConfigManager.isDeathmatchTimerUseGameBar()) {
+                mc.displayGuiScreen(new DeathmatchTimerSettingsGUI(this));
                 return;
             }
             draggingWidget = layout.type;

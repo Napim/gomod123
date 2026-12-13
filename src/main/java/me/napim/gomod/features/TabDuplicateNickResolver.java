@@ -458,46 +458,55 @@ public class TabDuplicateNickResolver {
             UUID_TO_REAL_NAME.remove(undashedUuid);
             return null;
         }
-        try {
-            HttpURLConnection connection = (HttpURLConnection)new URL(me.napim.gomod.util.MojangProfileApi.profileJsonUrl(undashedUuid)).openConnection();
-            connection.setRequestMethod("GET");
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(10000);
-            connection.setRequestProperty("User-Agent", "gomod123-tabuuid");
-            int responseCode = connection.getResponseCode();
-            if (responseCode == 204) return null;
-            if (responseCode == 404) {
-                return null;
-            }
-            if (responseCode == 429) {
-                MOJANG_RESOLVE_BACKOFF_UNTIL_MS.put(undashedUuid, System.currentTimeMillis() + 120_000L);
-                return null;
-            }
-            if (responseCode != 200) {
-                MOJANG_RESOLVE_BACKOFF_UNTIL_MS.put(undashedUuid, System.currentTimeMillis() + 45_000L);
-                return null;
-            }
-            InputStreamReader reader = new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8);
+        String[] urls = new String[] {
+                me.napim.gomod.util.MojangProfileApi.mowojangSessionProfileUrl(undashedUuid),
+                me.napim.gomod.util.MojangProfileApi.profileJsonUrl(undashedUuid)
+        };
+        int lastResponseCode = -1;
+        for (String targetUrl : urls) {
+            HttpURLConnection connection = null;
             try {
-                JsonObject response = new JsonParser().parse((Reader)reader).getAsJsonObject();
-                if (!response.has("name")) return null;
-                String name = response.get("name").getAsString();
-                if (name == null) return null;
-                if (name.isEmpty()) return null;
-                if (TabDuplicateNickResolver.isIgnoredFalsePositiveName(name)) {
-                    String string = null;
-                    return string;
+                connection = (HttpURLConnection) new URL(targetUrl).openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(5000);
+                connection.setReadTimeout(10000);
+                connection.setRequestProperty("User-Agent", "gomod123-tabuuid");
+                int responseCode = connection.getResponseCode();
+                lastResponseCode = responseCode;
+                if (responseCode == 204 || responseCode == 404) {
+                    return null;
                 }
-                UUID_TO_REAL_NAME.put(undashedUuid, name);
-                String string = name;
-                return string;
-            }
-            finally {
-                reader.close();
-                connection.disconnect();
+                if (responseCode != 200) {
+                    continue;
+                }
+                try (InputStreamReader reader = new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8)) {
+                    JsonObject response = new JsonParser().parse((Reader) reader).getAsJsonObject();
+                    if (!response.has("name")) {
+                        return null;
+                    }
+                    String name = response.get("name").getAsString();
+                    if (name == null || name.isEmpty()) {
+                        return null;
+                    }
+                    if (TabDuplicateNickResolver.isIgnoredFalsePositiveName(name)) {
+                        return null;
+                    }
+                    UUID_TO_REAL_NAME.put(undashedUuid, name);
+                    return name;
+                }
+            } catch (Exception ignored) {
+                // Fall back to next endpoint
+            } finally {
+                if (connection != null) {
+                    connection.disconnect();
+                }
             }
         }
-        catch (Exception exception) {
+        if (lastResponseCode == 429) {
+            MOJANG_RESOLVE_BACKOFF_UNTIL_MS.put(undashedUuid, System.currentTimeMillis() + 120_000L);
+        } else if (lastResponseCode > 0) {
+            MOJANG_RESOLVE_BACKOFF_UNTIL_MS.put(undashedUuid, System.currentTimeMillis() + 45_000L);
+        } else {
             MOJANG_RESOLVE_BACKOFF_UNTIL_MS.put(undashedUuid, System.currentTimeMillis() + 30_000L);
         }
         return null;

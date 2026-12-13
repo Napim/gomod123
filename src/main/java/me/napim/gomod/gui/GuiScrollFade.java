@@ -64,6 +64,10 @@ public final class GuiScrollFade {
         return (a << 24) | (rgb & 0x00FFFFFF);
     }
 
+    static int withOpacity(int argb, float opacity) {
+        return argb((argb >>> 24) / 255.0F * opacity, argb);
+    }
+
     public static void drawStringWithShadow(FontRenderer fontRenderer, String text, int x, int y, int rgb, float alpha) {
         GlStateManager.enableAlpha();
         GlStateManager.enableBlend();

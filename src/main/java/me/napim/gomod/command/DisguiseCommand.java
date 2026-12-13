@@ -374,6 +374,8 @@ extends Command {
                         mode = LocalDisguise.NickSkinMode.PLAYER_SKIN;
                     } else if ("SKIN_FILE".equalsIgnoreCase(sm)) {
                         mode = LocalDisguise.NickSkinMode.SKIN_FILE;
+                    } else if ("HYPIXEL_NICK".equalsIgnoreCase(sm)) {
+                        mode = LocalDisguise.NickSkinMode.HYPIXEL_NICK;
                     }
                     String nickInput = ConfigManager.getDisguiseReconnectNickInputForRestore();
                     LocalDisguise.enableNickDisguise(

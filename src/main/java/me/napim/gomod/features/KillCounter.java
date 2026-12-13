@@ -2304,8 +2304,7 @@ public class KillCounter {
     }
 
     public static TabListSortGameScope getTabListSortGameScope() {
-        // TAB list sort is now SOLO-only for stats ordering; spectators-under-all still
-        // applies in teams via deathmatch tab logic, independent of this scope.
+        // Legacy setting used by the district toggle. Stats sorting uses the live game context.
         return TabListSortGameScope.SOLO;
     }
 
@@ -2337,15 +2336,17 @@ public class KillCounter {
         return m;
     }
 
-    /** Apply the selected stats ordering only in Solo Blitz; keep the saved GUI selection independent. */
+    /** Apply the selected stats ordering in Solo Blitz and during the Teams pregame. */
     public static TabListSortMode getTabListSortModeForCurrentGame() {
         TabListSortMode selected = getTabListSortMode();
         if (selected == TabListSortMode.OFF) return selected;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld == null
                 || !GameContext.isBlitzTabListCustomSortContext(mc)
-                || GameContext.isHypixelReplayWatching(mc)
-                || BlitzTeamsDetector.isBlitzTeamsTabContext(mc)) {
+                || GameContext.isHypixelReplayWatching(mc)) {
+            return TabListSortMode.OFF;
+        }
+        if (BlitzTeamsDetector.isBlitzTeamsTabContext(mc) && !GameContext.isBlitzTabSortPregame(mc)) {
             return TabListSortMode.OFF;
         }
         return selected;
@@ -10449,8 +10450,10 @@ public class KillCounter {
      */
     private static String getPlayerUUID(String playerName) {
         try {
-            String url = "https://api.mojang.com/users/profiles/minecraft/" + playerName;
-            String response = makeHttpRequest(url);
+            String response = makeHttpRequest(me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(playerName));
+            if (response == null || !response.contains("\"id\"")) {
+                response = makeHttpRequest(me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(playerName));
+            }
             
             if (response != null && response.contains("\"id\"")) {
                 // System.out.println("[KillCounter] Mojang API response: " + response);

@@ -41,23 +41,41 @@ public final class GameContext {
      */
     private static final Pattern SIDEBAR_GET_KIT_COUNTDOWN = Pattern.compile("(?i)get kits?:\\s*(\\d+):(\\d{2})\\b");
 
-    /**
-     * During Blitz deathmatch, Hypixel shows the draw timer as {@code Game End: MM:SS} (e.g. {@code 01:00}).
-     */
-    private static final Pattern SIDEBAR_GAME_END_COUNTDOWN = Pattern.compile("(?i)game\\s*end\\s*:?\\s*(\\d+)\\s*:\\s*(\\d{2})\\b");
+    public enum BlitzEvent {
+        KITS("Get Kits", "get\\s*kits?"),
+        STAR("Blitz Star", "blitz\\s*star"),
+        REFILL("Chest Refill", "(?:chests?\\s*)?refill"),
+        DEATHMATCH("Deathmatch", "death\\s*match"),
+        GAME_END("Game End", "game\\s*end");
 
-    /** Fallback when a deathmatch end timer is formatted in seconds only (e.g. {@code Game End: 30s}). */
-    private static final Pattern SIDEBAR_GAME_END_SECONDS = Pattern.compile("(?i)game\\s*end\\s*:?\\s*(\\d+)\\s*s\\b");
+        public final String label;
+        private final Pattern prefix;
 
-    /** Matches a standalone {@code Game End} / {@code Game End:} label row when the countdown is on the next line. */
-    private static final Pattern SIDEBAR_GAME_END_LABEL_ONLY = Pattern.compile("(?i)^\\s*game\\s*end\\s*:?\\s*$");
+        BlitzEvent(String label, String pattern) {
+            this.label = label;
+            prefix = Pattern.compile("^\\s*(?:next\\s+event\\s*:\\s*)?" + pattern + "\\s*:?\\s*", Pattern.CASE_INSENSITIVE);
+        }
+    }
+
+    private static final BlitzEvent[] BLITZ_EVENTS = BlitzEvent.values();
+
+    public static final class BlitzCountdown {
+        public final BlitzEvent event;
+        public final long remainingMs;
+
+        private BlitzCountdown(BlitzEvent event, long remainingMs) {
+            this.event = event;
+            this.remainingMs = remainingMs;
+        }
+    }
+
     private static final Pattern SIDEBAR_COUNTDOWN_DECORATION = Pattern.compile("[\\p{So}\\p{Cf}\\uFE0E\\uFE0F]");
 
-    /** Matches a standalone {@code MM:SS} countdown row following a {@code Game End} label row. */
-    private static final Pattern SIDEBAR_STANDALONE_MM_SS = Pattern.compile("^\\s*(\\d+)\\s*:\\s*(\\d{2})\\s*$");
+    /** Matches a standalone {@code MM:SS} countdown row following an event label. */
+    private static final Pattern SIDEBAR_STANDALONE_MM_SS = Pattern.compile("^\\s*(\\d{1,3})\\s*:\\s*(\\d{2})\\s*$");
 
-    /** Matches a standalone seconds-only countdown row following a {@code Game End} label row. */
-    private static final Pattern SIDEBAR_STANDALONE_SECONDS = Pattern.compile("^\\s*(\\d+)\\s*s\\s*$", Pattern.CASE_INSENSITIVE);
+    /** Matches a standalone seconds-only countdown row following an event label. */
+    private static final Pattern SIDEBAR_STANDALONE_SECONDS = Pattern.compile("^\\s*(\\d{1,4})\\s*s\\s*$", Pattern.CASE_INSENSITIVE);
 
     /** Hypixel pregame waiting-room player counts, e.g. "Players: 8/12" or "8/12 Players". */
     private static final Pattern SIDEBAR_PREGAME_PLAYER_COUNT = Pattern.compile(
@@ -410,7 +428,10 @@ public final class GameContext {
         }
     }
 
-    private static boolean isHypixelPregameLobbyFromSidebar(String title, List<String> lines) {
+    static boolean isHypixelPregameLobbyFromSidebar(String title, List<String> lines) {
+        if (isBlitzLobbyStatsSidebar(title, lines)) {
+            return false;
+        }
         boolean hasModeMarker = containsLobbyModeMarker(title) || containsLobbyModeMarker(lines);
         if (!hasModeMarker) return false;
 
@@ -479,14 +500,20 @@ public final class GameContext {
         return sidebarCtxHypixelLobby || sidebarCtxBlitzPregame;
     }
 
-    private static boolean isHypixelLobbyFromSidebar(String title, List<String> lines) {
+    static boolean isHypixelLobbyFromSidebar(String title, List<String> lines) {
+        if (isBlitzLobbyStatsSidebar(title, lines)) {
+            return true;
+        }
         boolean hasLobbyMarker = containsLobbyMarker(title) || containsLobbyMarker(lines);
         boolean hasModeMarker = containsLobbyModeMarker(title) || containsLobbyModeMarker(lines);
         boolean hasGameOrPregame = containsGameOrPregameMarkers(title) || containsGameOrPregameMarkers(lines);
         return (hasLobbyMarker || hasModeMarker) && !hasGameOrPregame;
     }
 
-    private static boolean isBlitzPregameLobbyFromSidebar(String title, List<String> lines) {
+    static boolean isBlitzPregameLobbyFromSidebar(String title, List<String> lines) {
+        if (isBlitzLobbyStatsSidebar(title, lines)) {
+            return false;
+        }
         boolean isBlitz = title.contains("blitz") || containsAny(lines, "blitz") || title.contains("bsg");
         boolean hasMapMarker = containsAny(lines, "map:") || title.contains("map");
         if (!isBlitz && !hasMapMarker) {
@@ -518,6 +545,12 @@ public final class GameContext {
             }
         }
         return false;
+    }
+
+    private static boolean isBlitzLobbyStatsSidebar(String title, List<String> lines) {
+        // The Blitz Hour promotion also says "starting in" on the lobby's lifetime stats board.
+        return (title.contains("blitz") || title.contains("bsg"))
+                && containsAny(lines, "solo wins:") && containsAny(lines, "teams wins:");
     }
 
     public static boolean isBlitzPregameLobby(Minecraft mc) {
@@ -562,6 +595,14 @@ public final class GameContext {
     public static boolean isBlitzMatchMapPregameSidebar(Minecraft mc) {
         ensureSidebarContextCached(mc);
         return sidebarCtxBlitzCage || (sidebarCtxBlitzPregame && !sidebarCtxBlitzHubQueue);
+    }
+
+    /** Team TAB stats sorting applies in the waiting room and before the cages open. */
+    public static boolean isBlitzTabSortPregame(Minecraft mc) {
+        // Cages can show Taunt while the opening countdown is still running.
+        return isBlitzMatchMapPregameSidebar(mc) && sidebarCtxValid && !sidebarCtxBlitzHubQueue
+                && !sidebarCtxDeathmatch && !sidebarCtxBlitzGameOver
+                && (sidebarCtxBlitzCage || !sidebarCtxBlitzActive);
     }
 
     public static boolean isBlitzGameActive(Minecraft mc) {
@@ -872,50 +913,39 @@ public final class GameContext {
         return -1L;
     }
 
-    /**
-     * Parses remaining time from the Blitz deathmatch {@code Game End: MM:SS} sidebar row.
-     *
-     * @return milliseconds until game end, or {@code -1} if not in Blitz deathmatch or unparseable
-     */
-    public static long parseBlitzSidebarGameEndRemainingMs(Minecraft mc) {
-        try {
-            if (mc == null || mc.theWorld == null || !isOnHypixel(mc)) {
-                return -1L;
-            }
-            ensureSidebarContextCached(mc);
-            if (!sidebarCtxValid || !sidebarCtxOnHypixel || !sidebarCtxHasObjective
-                    || sidebarCtxHypixelLobby || sidebarCtxBlitzGameOver) {
-                return -1L;
-            }
-            return parseBlitzGameEndRemainingMsFromSidebar(
-                    sidebarCtxTitleLower, sidebarCtxInternalLower, sidebarCtxLines, sidebarCtxReplay);
-        } catch (Throwable ignored) {
-            return -1L;
+    public static BlitzCountdown nextBlitzEvent(Minecraft mc) {
+        if (mc == null || mc.theWorld == null || !isOnHypixel(mc)) {
+            return null;
         }
+        ensureSidebarContextCached(mc);
+        if (!sidebarCtxValid || !sidebarCtxOnHypixel || !sidebarCtxHasObjective
+                || sidebarCtxBlitzGameOver) {
+            return null;
+        }
+        return parseBlitzEventFromSidebar(sidebarCtxTitleLower, sidebarCtxInternalLower, sidebarCtxLines, sidebarCtxReplay);
     }
 
-    /**
-     * Pure sidebar parser for Blitz deathmatch {@code Game End:} countdowns (exposed for unit tests).
-     */
-    public static long parseBlitzGameEndRemainingMsFromSidebar(
+    public static BlitzCountdown parseBlitzEventFromSidebar(
             String titleLower, String internalLower, List<String> lines, boolean replay) {
         if (lines == null || lines.isEmpty()) {
-            return -1L;
+            return null;
         }
-        if (isHypixelLobbyFromSidebar(titleLower == null ? "" : titleLower, lines)) {
-            return -1L;
+        // The generic lobby heuristic also matches standalone Get Kits and Blitz Star rows.
+        // Require an actual timed event below, while rejecting explicit lobby and stats boards.
+        if (isBlitzLobbyStatsSidebar(titleLower == null ? "" : titleLower, lines)) {
+            return null;
         }
         String safeTitle = titleLower == null ? "" : titleLower;
         String safeInternal = internalLower == null ? "" : internalLower;
         if (containsLobbyMarker(safeTitle) || containsLobbyMarker(lines)) {
-            return -1L;
+            return null;
         }
         if (safeTitle.contains("game over") || safeTitle.contains("gameover")) {
-            return -1L;
+            return null;
         }
         for (String line : lines) {
             if (line != null && (line.contains("game over") || line.contains("gameover"))) {
-                return -1L;
+                return null;
             }
         }
         boolean blitzTitle = safeTitle.contains("blitz")
@@ -923,36 +953,42 @@ public final class GameContext {
                 || safeInternal.contains("blitz");
         boolean nonBlitzModeTitle = !blitzTitle && containsLobbyModeMarker(safeTitle);
         if (nonBlitzModeTitle) {
-            return -1L;
+            return null;
         }
         boolean blitzRows = containsAny(lines, "kit:") || sidebarLinesIndicateBlitzLiveTaunt(lines);
-        if (!blitzTitle && !(replay && blitzRows) && !blitzRows) {
-            return -1L;
+        if (!blitzTitle && !(replay && blitzRows) && !hasHypixelBlitzInMatchSidebarFingerprint(lines)) {
+            return null;
         }
-        for (int i = 0; i < lines.size(); i++) {
-            String line = lines.get(i);
+        BlitzCountdown nearest = null;
+        BlitzEvent pending = null;
+        for (String line : lines) {
             if (line == null) {
+                pending = null;
                 continue;
             }
-            // Hypixel can insert the score-entry symbol between the team's prefix and suffix,
-            // including between the two seconds digits. SidebarSnapshot strips formatting codes only.
-            String countdownLine = SIDEBAR_COUNTDOWN_DECORATION.matcher(line).replaceAll("");
-            long parsed = parseCountdownLine(countdownLine, SIDEBAR_GAME_END_COUNTDOWN, SIDEBAR_GAME_END_SECONDS);
-            if (parsed >= 0L) {
-                return parsed;
-            }
-            if (SIDEBAR_GAME_END_LABEL_ONLY.matcher(countdownLine.trim()).matches() && i + 1 < lines.size()) {
-                String nextLine = lines.get(i + 1);
-                if (nextLine != null) {
-                    String nextCountdownLine = SIDEBAR_COUNTDOWN_DECORATION.matcher(nextLine).replaceAll("");
-                    long nextParsed = parseCountdownLine(nextCountdownLine, SIDEBAR_STANDALONE_MM_SS, SIDEBAR_STANDALONE_SECONDS);
-                    if (nextParsed >= 0L) {
-                        return nextParsed;
+            // Hypixel can insert a score-entry symbol even between the seconds digits.
+            String time = SIDEBAR_COUNTDOWN_DECORATION.matcher(line).replaceAll("").trim();
+            BlitzEvent event = pending;
+            pending = null;
+            for (BlitzEvent candidate : BLITZ_EVENTS) {
+                Matcher prefix = candidate.prefix.matcher(time);
+                if (prefix.find()) {
+                    event = candidate;
+                    time = time.substring(prefix.end());
+                    if (time.isEmpty()) {
+                        pending = event;
                     }
+                    break;
+                }
+            }
+            if (event != null && !time.isEmpty()) {
+                long ms = parseCountdownLine(time, SIDEBAR_STANDALONE_MM_SS, SIDEBAR_STANDALONE_SECONDS);
+                if (ms >= 0L && (nearest == null || ms < nearest.remainingMs)) {
+                    nearest = new BlitzCountdown(event, ms);
                 }
             }
         }
-        return -1L;
+        return nearest;
     }
 
     private static long parseCountdownLine(String line, Pattern mmSsPattern, Pattern secondsPattern) {

@@ -2,6 +2,7 @@ package me.napim.gomod.gui;
 
 import me.napim.gomod.command.DisguiseCommand;
 import me.napim.gomod.features.ConfigManager;
+import me.napim.gomod.features.HypixelNickSkinsCatalog;
 import me.napim.gomod.features.LocalDisguise;
 import me.napim.gomod.features.MixinStatus;
 import me.napim.gomod.util.GomodFileDialogs;
@@ -23,6 +24,8 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
     private static final int BTN_SKIN_STEVE = 20;
     private static final int BTN_SKIN_PLAYER = 21;
     private static final int BTN_SKIN_FILE = 22;
+    private static final int BTN_SKIN_HYPIXEL = 23;
+    private static final int BTN_BROWSE_HYPIXEL = 7;
     private static final int BTN_PREFIX_HIDE = 30;
     private static final int BTN_PREFIX_OFFICIAL = 31;
     private static final int BTN_PREFIX_CUSTOM = 32;
@@ -40,7 +43,9 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
     private GuiButton skinSteveButton;
     private GuiButton skinPlayerButton;
     private GuiButton skinFileButton;
+    private GuiButton skinHypixelButton;
     private GuiButton browseFileButton;
+    private GuiButton browseHypixelButton;
     private GuiButton prefixHideButton;
     private GuiButton prefixOfficialButton;
     private GuiButton prefixCustomButton;
@@ -49,6 +54,7 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
     private final HypixelPrefixOfficialCatalog.Panel officialCatalog = new HypixelPrefixOfficialCatalog.Panel();
     private LocalDisguise.NickSkinMode skinMode = LocalDisguise.NickSkinMode.STEVE;
     private volatile String pendingPickedFile;
+    private String selectedHypixelSkinName = "";
 
     /** Layout anchors (updated by {@link #relayoutWidgets()}). */
     private int leftX;
@@ -58,11 +64,11 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
     private int skinSourceLabelY;
     private int nickFieldY;
     private int skinSteveY;
-    private int skinPlayerSkinY;
     private int skinFileY;
     private int skinPlayerLabelY;
     private int skinPlayerFieldY;
     private int browseY;
+    private int browseHypixelY;
     private int prefixLabelY;
     private int prefixHideY;
     private int prefixOfficialY;
@@ -91,10 +97,12 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
 
         this.nickField.setFocused(true);
 
-        this.skinSteveButton = new GuiButton(BTN_SKIN_STEVE, this.leftX, 0, this.colW, 20, "");
-        this.skinPlayerButton = new GuiButton(BTN_SKIN_PLAYER, this.leftX, 0, this.colW, 20, "");
-        this.skinFileButton = new GuiButton(BTN_SKIN_FILE, this.leftX, 0, this.colW, 20, "");
+        this.skinSteveButton = new GuiButton(BTN_SKIN_STEVE, this.leftX, 0, 73, 20, "");
+        this.skinPlayerButton = new GuiButton(BTN_SKIN_PLAYER, this.leftX + 77, 0, 73, 20, "");
+        this.skinFileButton = new GuiButton(BTN_SKIN_FILE, this.leftX, 0, 73, 20, "");
+        this.skinHypixelButton = new GuiButton(BTN_SKIN_HYPIXEL, this.leftX + 77, 0, 73, 20, "");
         this.browseFileButton = new GuiButton(4, this.leftX, 0, this.colW, 20, EnumChatFormatting.AQUA + "Browse for PNG...");
+        this.browseHypixelButton = new GuiButton(BTN_BROWSE_HYPIXEL, this.leftX, 0, this.colW, 20, "");
         this.prefixHideButton = new GuiButton(BTN_PREFIX_HIDE, this.leftX, 0, this.colW, PREFIX_BTN_H, "");
         this.prefixOfficialButton = new GuiButton(BTN_PREFIX_OFFICIAL, this.leftX, 0, this.colW, PREFIX_BTN_H, "");
         this.prefixCustomButton = new GuiButton(BTN_PREFIX_CUSTOM, 0, 0, this.colW, PREFIX_BTN_H, "");
@@ -104,7 +112,9 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
         this.buttonList.add(this.skinSteveButton);
         this.buttonList.add(this.skinPlayerButton);
         this.buttonList.add(this.skinFileButton);
+        this.buttonList.add(this.skinHypixelButton);
         this.buttonList.add(this.browseFileButton);
+        this.buttonList.add(this.browseHypixelButton);
         this.buttonList.add(this.prefixHideButton);
         this.buttonList.add(this.prefixOfficialButton);
         this.buttonList.add(this.prefixCustomButton);
@@ -136,6 +146,13 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
                 this.pendingPickedFile = sf.getAbsolutePath();
             }
         }
+        this.selectedHypixelSkinName = "";
+        if (this.skinMode == LocalDisguise.NickSkinMode.HYPIXEL_NICK && ref != null && !ref.isEmpty()) {
+            HypixelNickSkinsCatalog.Entry entry = HypixelNickSkinsCatalog.findByRef(ref);
+            if (entry != null) {
+                this.selectedHypixelSkinName = entry.name;
+            }
+        }
     }
 
     private void relayoutWidgets() {
@@ -154,8 +171,7 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
         int skinSourceLabelBottom = this.nickFieldY + 20 + 4;
         this.skinSourceLabelY = skinSourceLabelBottom;
         this.skinSteveY = skinSourceLabelBottom + 10;
-        this.skinPlayerSkinY = this.skinSteveY + 24;
-        this.skinFileY = this.skinPlayerSkinY + 24;
+        this.skinFileY = this.skinSteveY + 24;
         int stack = this.skinFileY + 24;
         this.skinPlayerLabelY = 0;
         this.skinPlayerFieldY = 0;
@@ -168,6 +184,11 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
         if (skinMode == LocalDisguise.NickSkinMode.SKIN_FILE) {
             this.browseY = stack;
             stack = this.browseY + 24;
+        }
+        this.browseHypixelY = 0;
+        if (skinMode == LocalDisguise.NickSkinMode.HYPIXEL_NICK) {
+            this.browseHypixelY = stack;
+            stack = this.browseHypixelY + 24;
         }
         this.prefixLabelY = stack + 8;
         this.prefixHideY = this.prefixLabelY + 12;
@@ -186,12 +207,16 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
         this.skinPlayerField.xPosition = this.leftX;
         this.skinSteveButton.yPosition = this.skinSteveY;
         this.skinSteveButton.xPosition = this.leftX;
-        this.skinPlayerButton.yPosition = this.skinPlayerSkinY;
-        this.skinPlayerButton.xPosition = this.leftX;
+        this.skinPlayerButton.yPosition = this.skinSteveY;
+        this.skinPlayerButton.xPosition = this.leftX + 77;
         this.skinFileButton.yPosition = this.skinFileY;
         this.skinFileButton.xPosition = this.leftX;
+        this.skinHypixelButton.yPosition = this.skinFileY;
+        this.skinHypixelButton.xPosition = this.leftX + 77;
         this.browseFileButton.yPosition = this.browseY;
         this.browseFileButton.xPosition = this.leftX;
+        this.browseHypixelButton.yPosition = this.browseHypixelY;
+        this.browseHypixelButton.xPosition = this.leftX;
         this.prefixHideButton.yPosition = this.prefixHideY;
         this.prefixHideButton.xPosition = this.leftX;
         this.prefixOfficialButton.yPosition = this.prefixOfficialY;
@@ -247,11 +272,13 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
         String arrow = on ? (EnumChatFormatting.YELLOW + "> " + h) : (EnumChatFormatting.DARK_GRAY + "  " + h);
         switch (mode) {
             case STEVE:
-                return arrow + "Skin: Default (Steve)";
+                return arrow + "Steve";
             case PLAYER_SKIN:
-                return arrow + "Skin: Copy player";
+                return arrow + "Player";
             case SKIN_FILE:
-                return arrow + "Skin: PNG file";
+                return arrow + "PNG";
+            case HYPIXEL_NICK:
+                return arrow + "Hypixel";
             default:
                 return "";
         }
@@ -274,6 +301,9 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
         if (this.skinFileButton != null) {
             this.skinFileButton.displayString = skinBtnLabel(LocalDisguise.NickSkinMode.SKIN_FILE);
         }
+        if (this.skinHypixelButton != null) {
+            this.skinHypixelButton.displayString = skinBtnLabel(LocalDisguise.NickSkinMode.HYPIXEL_NICK);
+        }
     }
 
     private boolean skinModeNeedsPlayerName() {
@@ -286,6 +316,20 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
             this.browseFileButton.visible = file;
             this.browseFileButton.enabled = file;
             this.browseFileButton.displayString = EnumChatFormatting.AQUA + "Browse for PNG...";
+        }
+        if (this.browseHypixelButton != null) {
+            boolean hypixel = skinMode == LocalDisguise.NickSkinMode.HYPIXEL_NICK;
+            this.browseHypixelButton.visible = hypixel;
+            this.browseHypixelButton.enabled = hypixel;
+            if (this.selectedHypixelSkinName != null && !this.selectedHypixelSkinName.isEmpty()) {
+                String label = "Skin: " + this.selectedHypixelSkinName;
+                if (this.fontRendererObj != null && this.fontRendererObj.getStringWidth(label) > this.colW - 12) {
+                    label = this.fontRendererObj.trimStringToWidth(label, this.colW - 20) + "...";
+                }
+                this.browseHypixelButton.displayString = EnumChatFormatting.GREEN + label;
+            } else {
+                this.browseHypixelButton.displayString = EnumChatFormatting.AQUA + "Browse Hypixel skins...";
+            }
         }
     }
 
@@ -301,6 +345,9 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
                 break;
             case SKIN_FILE:
                 ref = this.pendingPickedFile != null ? this.pendingPickedFile : "";
+                break;
+            case HYPIXEL_NICK:
+                ref = this.selectedHypixelSkinName != null ? this.selectedHypixelSkinName : "";
                 break;
             default:
                 break;
@@ -332,6 +379,12 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
             case BTN_SKIN_FILE:
                 setSkinMode(LocalDisguise.NickSkinMode.SKIN_FILE);
                 break;
+            case BTN_SKIN_HYPIXEL:
+                setSkinMode(LocalDisguise.NickSkinMode.HYPIXEL_NICK);
+                break;
+            case BTN_BROWSE_HYPIXEL:
+                openHypixelSkinPicker();
+                break;
             case BTN_PREFIX_HIDE:
                 selectPrefixMode("HIDE");
                 break;
@@ -353,6 +406,31 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
             default:
                 break;
         }
+    }
+
+    private void openHypixelSkinPicker() {
+        if (this.mc == null) {
+            return;
+        }
+        persistDraftToConfig();
+        this.mc.displayGuiScreen(new HypixelNickSkinPickerGUI(
+                this,
+                this.selectedHypixelSkinName,
+                new HypixelNickSkinPickerGUI.SelectionCallback() {
+                    @Override
+                    public void onSkinSelected(HypixelNickSkinsCatalog.Entry entry) {
+                        if (entry != null) {
+                            NickDisguiseSetupGUI.this.selectedHypixelSkinName = entry.name;
+                            String nick = NickDisguiseSetupGUI.this.nickField == null
+                                    ? ""
+                                    : NickDisguiseSetupGUI.this.nickField.getText().trim();
+                            ConfigManager.saveDisguiseNickSetupDraft(
+                                    nick,
+                                    LocalDisguise.NickSkinMode.HYPIXEL_NICK.name(),
+                                    entry.name);
+                        }
+                    }
+                }));
     }
 
     private void openSkinFileDialogAsync() {
@@ -402,6 +480,13 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
             case SKIN_FILE:
                 ref = this.pendingPickedFile != null ? this.pendingPickedFile : "";
                 if (ref.isEmpty()) {
+                    return;
+                }
+                break;
+            case HYPIXEL_NICK:
+                ref = this.selectedHypixelSkinName != null ? this.selectedHypixelSkinName.trim() : "";
+                if (ref.isEmpty()) {
+                    openHypixelSkinPicker();
                     return;
                 }
                 break;
@@ -506,6 +591,14 @@ public class NickDisguiseSetupGUI extends GuiScreen implements GomodMenuKeyboard
                 String path = this.pendingPickedFile;
                 if (path != null && !path.isEmpty()) {
                     PlayerHeadTextureUtil.drawLocalSkinHeadPreview(path, px, py, size);
+                } else {
+                    PlayerHeadTextureUtil.drawMinotarAvatar("MHF_Steve", px, py, size);
+                }
+                break;
+            case HYPIXEL_NICK:
+                HypixelNickSkinsCatalog.Entry entry = HypixelNickSkinsCatalog.findByRef(this.selectedHypixelSkinName);
+                if (entry != null) {
+                    PlayerHeadTextureUtil.drawSkinUrlHeadPreview(entry.hash, px, py, size);
                 } else {
                     PlayerHeadTextureUtil.drawMinotarAvatar("MHF_Steve", px, py, size);
                 }

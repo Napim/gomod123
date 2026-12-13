@@ -197,6 +197,7 @@ public final class ClientTickHub {
         try { BlitzRouletteDebug.clientTick(mc); } catch (Throwable ignored) {}
         try { BlitzMatchIdentity.clientTick(mc); } catch (Throwable ignored) {}
         try { ArmorDisguise.tick(); } catch (Throwable ignored) {}
+        try { SpectatorHotbar.clientTick(mc); } catch (Throwable ignored) {}
         try { SpectatorRelay.clientTick(mc); } catch (Throwable ignored) {}
         tickLunarPeerLogoProfiles(mc);
         try { ForceGameChat.clientTick(mc); } catch (Throwable ignored) {}

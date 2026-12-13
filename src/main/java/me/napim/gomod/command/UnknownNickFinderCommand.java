@@ -3,6 +3,7 @@ package me.napim.gomod.command;
 import net.weavemc.loader.api.command.Command;
 import me.napim.gomod.Main;
 import me.napim.gomod.features.UnknownNickFinder;
+import me.napim.gomod.features.UnknownNickFinderCatalog;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
@@ -39,6 +40,10 @@ public class UnknownNickFinderCommand extends Command {
             case "status":
                 showStatus();
                 break;
+
+            case "refresh":
+                refreshDatabase();
+                break;
                 
             case "help":
                 showHelp();
@@ -56,18 +61,38 @@ public class UnknownNickFinderCommand extends Command {
         sendMessage("");
         sendMessage(EnumChatFormatting.GREEN + "/unickfind start" + EnumChatFormatting.GRAY + " - Start searching (TeamSpam delay, up to 16 chars)");
         sendMessage(EnumChatFormatting.GREEN + "/unickfind stop" + EnumChatFormatting.GRAY + " - Stop the current search");
-        sendMessage(EnumChatFormatting.GREEN + "/unickfind status" + EnumChatFormatting.GRAY + " - Show current search progress");
+        sendMessage(EnumChatFormatting.GREEN + "/unickfind status" + EnumChatFormatting.GRAY + " - Show current search progress & DB status");
+        sendMessage(EnumChatFormatting.GREEN + "/unickfind refresh" + EnumChatFormatting.GRAY + " - Refresh GoStats123 Blitz player database");
         sendMessage("");
         sendMessage(EnumChatFormatting.YELLOW + "How it works:");
-        sendMessage(EnumChatFormatting.GRAY + "• Tries character combinations in smart order (e, a, r, i, o, t...)");
+        sendMessage(EnumChatFormatting.GRAY + "• Scores next letters per prefix from GoStats123 Blitz DB");
+        sendMessage(EnumChatFormatting.GRAY + "• Prioritizes MVP++ players and higher Blitz kills");
+        sendMessage(EnumChatFormatting.GRAY + "• Falls back to frequency order (e, a, r, i, o, t...) if needed");
         sendMessage(EnumChatFormatting.GRAY + "• Uses same timing as TeamSpam invites (safe!)");
         sendMessage(EnumChatFormatting.GRAY + "• Automatically goes deeper when it finds matches");
         sendMessage(EnumChatFormatting.GRAY + "• Stops when complete username is found");
     }
-    
+
+    private void refreshDatabase() {
+        boolean started = UnknownNickFinderCatalog.refreshAsync(true);
+        if (started) {
+            sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW
+                    + "Refreshing GoStats123 Blitz player database in the background...");
+        } else {
+            sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY
+                    + "GoStats123 Blitz player database refresh is already running.");
+        }
+    }
+
     private void showStatus() {
+        int dbEntries = UnknownNickFinderCatalog.getEntryCount();
+        int dbMvp = UnknownNickFinderCatalog.getMvpPlusPlusCount();
+        String dbState = dbEntries > 0
+                ? (dbEntries + " players (" + dbMvp + " MVP++)" + (UnknownNickFinderCatalog.isSyncing() ? ", syncing..." : ""))
+                : (UnknownNickFinderCatalog.isSyncing() ? "syncing..." : "not loaded");
         if (!UnknownNickFinder.isRunning()) {
             sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.RED + "Unknown Nick Finder is not running.");
+            sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY + "GoStats123 DB: " + EnumChatFormatting.WHITE + dbState);
             String lastFound = UnknownNickFinder.getFoundNickname();
             if (lastFound != null) {
                 sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY + "Last found: " + 
@@ -77,7 +102,8 @@ public class UnknownNickFinderCommand extends Command {
         }
         
         sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GREEN + "Unknown Nick Finder is running!");
-        sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.YELLOW + "Current: " + 
+        sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY + "GoStats123 DB: " + EnumChatFormatting.WHITE + dbState);
+        sendMessage(EnumChatFormatting.YELLOW + "Current: " + 
                    EnumChatFormatting.WHITE + UnknownNickFinder.getProgress());
         sendMessage(Main.CHAT_PREFIX + EnumChatFormatting.GRAY + "Total attempts: " + 
                    EnumChatFormatting.WHITE + UnknownNickFinder.getTotalAttempts());

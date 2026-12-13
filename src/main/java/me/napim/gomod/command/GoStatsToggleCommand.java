@@ -28,11 +28,11 @@ extends Command {
         boolean newState = !ConfigManager.isGoStatsEnabled();
         ConfigManager.setGoStatsEnabled(newState);
         AIChatHandler.setEnabled(newState);
-        String statusMessage = String.format("%s@gostats123 functionality has been %s%s%s.", EnumChatFormatting.BLUE, newState ? EnumChatFormatting.GREEN : EnumChatFormatting.RED, newState ? "enabled" : "disabled", EnumChatFormatting.RESET);
+        String statusMessage = String.format("%s@gostats has been %s%s%s.", EnumChatFormatting.BLUE, newState ? EnumChatFormatting.GREEN : EnumChatFormatting.RED, newState ? "enabled" : "disabled", EnumChatFormatting.RESET);
         this.sendMessage(statusMessage);
         if (newState) {
-            this.sendMessage(EnumChatFormatting.YELLOW + "To use: Include " + EnumChatFormatting.AQUA + "@gostats123" + EnumChatFormatting.YELLOW + " in your messages to get AI responses.");
-            this.sendMessage(EnumChatFormatting.YELLOW + "Example: Hey " + EnumChatFormatting.AQUA + "@gostats123" + EnumChatFormatting.YELLOW + " what's the best strategy for bedwars?");
+            this.sendMessage(EnumChatFormatting.YELLOW + "Include " + EnumChatFormatting.AQUA + "@gostats" + EnumChatFormatting.YELLOW + " in your messages to get AI responses.");
+            this.sendMessage(EnumChatFormatting.YELLOW + "Try \"" + EnumChatFormatting.AQUA + "@gostats" + EnumChatFormatting.YELLOW + " what's the best strategy for Bed Wars?\"");
             this.sendMessage(EnumChatFormatting.GRAY + "No personal OpenAI key is needed; daily usage is shown in gostats123 settings.");
         }
         System.out.println("gostats123 toggle executed: " + statusMessage);

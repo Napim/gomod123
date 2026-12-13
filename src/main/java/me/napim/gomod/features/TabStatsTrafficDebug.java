@@ -242,7 +242,7 @@ public final class TabStatsTrafficDebug {
             label = "HTTP GET Hypixel /player ";
         } else if (u.contains("api.hypixel.net/guild")) {
             label = "HTTP GET Hypixel /guild ";
-        } else if (u.contains("api.mojang.com")) {
+        } else if (u.contains("api.mojang.com") || u.contains("mowojang.racon.rip")) {
             label = "HTTP GET Mojang profile ";
         } else {
             label = "HTTP GET ";

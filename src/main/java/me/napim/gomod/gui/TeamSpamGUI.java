@@ -19,6 +19,7 @@ import me.napim.gomod.features.TeamSpamManager.Player;
 import me.napim.gomod.features.HypixelTabStatsRankCache;
 import me.napim.gomod.command.TeamSpamCommand;
 import me.napim.gomod.features.UnknownNickFinder;
+import me.napim.gomod.features.UnknownNickFinderCatalog;
 import me.napim.gomod.Main;
 import me.napim.gomod.features.TeamNickFinderDateFormat;
 import me.napim.gomod.features.TeamInviteResponseHandler;
@@ -117,6 +118,7 @@ public class TeamSpamGUI extends GuiScreen implements GomodMenuKeyboardCaptureGu
     
     @Override
     public void initGui() {
+        UnknownNickFinderCatalog.warmUpAsync();
         int centerX = width / 2;
         int startY = GuiHeader.STANDARD_SUBTITLE_Y;
         
@@ -603,6 +605,8 @@ public class TeamSpamGUI extends GuiScreen implements GomodMenuKeyboardCaptureGu
                     return;
                 }
 
+                final java.util.Map<String, String> prefetchedNames = TeamSpamManager.prefetchCurrentUsernamesBatch(snapshot);
+
                 int workerCount = Math.max(1, Math.min(REFRESH_WORKER_COUNT, snapshot.size()));
                 java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(workerCount, runnable -> {
                     Thread worker = new Thread(runnable, "gomod-teamspam-refresh-worker");
@@ -617,7 +621,7 @@ public class TeamSpamGUI extends GuiScreen implements GomodMenuKeyboardCaptureGu
                             markRefreshStarted(player);
                             try {
                                 String beforeDisplay = buildDisplayName(player);
-                                TeamSpamManager.updatePlayerInfoInPlace(player, refreshErrors);
+                                TeamSpamManager.updatePlayerInfoInPlace(player, refreshErrors, prefetchedNames);
                                 String afterDisplay = buildDisplayName(player);
                                 if (!afterDisplay.equals(beforeDisplay)) {
                                     changes.add(new RefreshChange(player.getUsername(), beforeDisplay, afterDisplay));

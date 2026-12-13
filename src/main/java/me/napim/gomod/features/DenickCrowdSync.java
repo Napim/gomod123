@@ -407,9 +407,12 @@ public final class DenickCrowdSync {
             return null;
         }
         try {
-            URL uuidUrl = new URL("https://api.mojang.com/users/profiles/minecraft/"
-                    + URLEncoder.encode(real, "UTF-8"));
-            JsonObject uuidProfile = fetchJsonObject(uuidUrl, 64_000);
+            JsonObject uuidProfile = fetchJsonObject(
+                    new URL(me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(real)), 64_000);
+            if (uuidProfile == null || !uuidProfile.has("id")) {
+                uuidProfile = fetchJsonObject(
+                        new URL(me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(real)), 64_000);
+            }
             if (uuidProfile == null || !uuidProfile.has("id")) {
                 return null;
             }
@@ -417,10 +420,14 @@ public final class DenickCrowdSync {
             if (uuid == null || uuid.trim().isEmpty()) {
                 return null;
             }
-            URL profileUrl = new URL("https://sessionserver.mojang.com/session/minecraft/profile/"
-                    + uuid.replace("-", ""));
-            JsonObject sessionProfile = fetchJsonObject(profileUrl, 128_000);
-            return decodeSkinProperty(sessionProfile, uuid.replace("-", "").toLowerCase(Locale.ROOT));
+            String undashedUuid = uuid.replace("-", "");
+            JsonObject sessionProfile = fetchJsonObject(
+                    new URL(me.napim.gomod.util.MojangProfileApi.mowojangSessionProfileUrl(undashedUuid)), 128_000);
+            if (sessionProfile == null) {
+                sessionProfile = fetchJsonObject(
+                        new URL(me.napim.gomod.util.MojangProfileApi.profileJsonUrl(undashedUuid)), 128_000);
+            }
+            return decodeSkinProperty(sessionProfile, undashedUuid.toLowerCase(Locale.ROOT));
         } catch (Throwable ignored) {
             return null;
         }

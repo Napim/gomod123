@@ -204,6 +204,82 @@ public final class BarrierVisibility {
         BarrierVisibilityRangeTicker.requestFullBarrierRemesh();
     }
 
+    // ── Glass visibility (minecraft:glass only, no cage suppression) ──────────
+
+    public static boolean isGlassEffectivelyEnabled() {
+        return ConfigManager.isGlassVisibilityEnabled();
+    }
+
+    public static void setGlassEnabledWithRendererReload(boolean enabled) {
+        ConfigManager.setGlassVisibilityEnabled(enabled);
+        if (enabled) {
+            BarrierVisibilityAtlasHook.invalidateSavedGlassStyleApplication();
+            applyGlassStyleOrReload(false);
+        }
+        BarrierVisibilityRangeTicker.invalidateGlass();
+        BarrierVisibilityRangeTicker.requestFullGlassRemesh();
+    }
+
+    public static void toggleGlassWithRendererReload() {
+        setGlassEnabledWithRendererReload(!ConfigManager.isGlassVisibilityEnabled());
+    }
+
+    public static void setGlassStyleWithRendererReload(String style) {
+        ConfigManager.setGlassVisibilityStyle(style);
+        applyGlassStyleOrReload(false);
+    }
+
+    public static void toggleGlassStyleWithRendererReload() {
+        setGlassStyleWithRendererReload(BarrierVisibilityStyles.next(ConfigManager.getGlassVisibilityStyle()));
+    }
+
+    public static void setGlassOutlineThicknessWithRendererReload(int thickness) {
+        ConfigManager.setGlassOutlineThickness(thickness);
+        applyGlassStyleOrReload(false);
+    }
+
+    public static void setGlassOutlineColorWithRendererReload(int argb) {
+        ConfigManager.setGlassOutlineColorArgb(argb);
+        applyGlassStyleOrReload(ConfigManager.getGlassVisibilityOpacityPercent() < 100);
+    }
+
+    public static void setGlassOpacityPercentWithRendererReload(int percent) {
+        ConfigManager.setGlassVisibilityOpacityPercent(percent);
+        applyGlassStyleOrReload(true);
+    }
+
+    public static void setGlassRangeEnabledWithRendererReload(boolean enabled) {
+        ConfigManager.setGlassVisibilityRangeEnabled(enabled);
+        BarrierVisibilityRangeTicker.invalidateGlass();
+    }
+
+    public static void setGlassRangeWithRendererReload(int range) {
+        ConfigManager.setGlassVisibilityRange(range);
+        BarrierVisibilityRangeTicker.invalidateGlass();
+    }
+
+    public static void setGlassShowAtCursorWithRendererReload(boolean enabled) {
+        ConfigManager.setGlassVisibilityShowAtCursor(enabled);
+        BarrierVisibilityRangeTicker.invalidateGlass();
+    }
+
+    public static void setGlassAimedOnlyWithRendererReload(boolean enabled) {
+        ConfigManager.setGlassVisibilityAimedOnly(enabled);
+        BarrierVisibilityRangeTicker.invalidateGlass();
+        BarrierVisibilityRangeTicker.requestFullGlassRemesh();
+    }
+
+    private static void applyGlassStyleOrReload(boolean remesh) {
+        ensureClasspathPackInstalled();
+        boolean liveSwap = BarrierVisibilityAtlasHook.applyGlassStyleNow(ConfigManager.getGlassVisibilityStyle());
+        if (!liveSwap) {
+            refreshAllResources();
+            reloadChunkRenderers();
+        } else if (remesh) {
+            BarrierVisibilityRangeTicker.requestFullGlassRemesh();
+        }
+    }
+
     public static void reloadChunkRenderers() {
         try {
             Minecraft mc = Minecraft.getMinecraft();

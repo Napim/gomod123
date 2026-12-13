@@ -46,6 +46,7 @@ public final class SpectatorRelay {
 
     public static boolean isEnabled() { return ConfigManager.isSeeSpectatorsWhileAliveEnabled(); }
     public static boolean isAliveViewer() { return aliveViewer && isEnabled(); }
+    private static boolean canReceive() { return "viewer".equals(role) && isEnabled(); }
     public static void setEnabled(boolean value) {
         ConfigManager.setSeeSpectatorsWhileAliveEnabled(value);
         nextContextAt = nextSendAt = 0L;
@@ -69,6 +70,9 @@ public final class SpectatorRelay {
                 && (GameContext.isBlitzGameActive(mc) || GameContext.isBlitzDeathmatchPhase(mc));
         if (!active) { reset(true); lastGate = !isEnabled() ? "disabled" : GomodSocialStore.isAppearOffline()
                 ? "appear_offline" : VisibleSpecs.isReplayContext() ? "replay" : "not_live_blitz"; return; }
+        boolean spectator = VisibleSpecs.isLocalEligibleForVisibleSpecsOpacity(mc);
+        boolean receiveOnly = SpectatorPrivacy.blocks(mc, spectator);
+        boolean publishSpectators = spectator && !receiveOnly;
         long now = System.currentTimeMillis();
         if (now >= nextContextAt) {
             String nextGame = BlitzMatchIdentity.resolve(mc);
@@ -77,9 +81,8 @@ public final class SpectatorRelay {
             }
             nextContextAt = now + 1000L;
         }
-        boolean spectator = VisibleSpecs.isLocalEligibleForVisibleSpecsOpacity(mc);
-        String nextRole = game.isEmpty() ? "off" : spectator ? "source" : "viewer";
-        lastGate = game.isEmpty() ? "missing_game_id" : "ready";
+        String nextRole = game.isEmpty() ? "off" : publishSpectators ? "source" : "viewer";
+        lastGate = game.isEmpty() ? "missing_game_id" : receiveOnly ? "nick_privacy_receive_only" : "ready";
         if (!role.equals(nextRole)) {
             FEED.clear(); ROSTER.clear(); GHOSTS.clear(); REPORTED_SPECTATORS.clear(); SOURCE_SKINS.clear(); SOURCE_VISUALS.clear();
             LunarSpectatorCosmetics.clear(); role = nextRole;
@@ -88,16 +91,16 @@ public final class SpectatorRelay {
         }
         // Locally loaded spectators can still be revealed if the sidebar has no match identifier yet.
         aliveViewer = !spectator;
-        if (aliveViewer) updateGhosts(mc, now);
+        if (canReceive()) updateGhosts(mc, now);
         else { FEED.clear(); ROSTER.clear(); GHOSTS.clear(); REPORTED_SPECTATORS.clear(); LunarSpectatorCosmetics.clear(); }
         refreshRosterComposition(now);
-        if (spectator && "source".equals(role)) observeSourceVisuals(mc);
+        if ("source".equals(role)) observeSourceVisuals(mc);
         if ("off".equals(role) || now < nextSendAt) return;
         // 200 source frames/minute stays below the existing independent 240/minute relay budget.
-        nextSendAt = now + (spectator ? 300L : 500L);
+        nextSendAt = now + (publishSpectators ? 300L : 500L);
         JsonObject packet = basePacket(role);
         JsonArray players = new JsonArray();
-        if (spectator) {
+        if (publishSpectators) {
             if(now>=nextRosterAt){
                 nextRosterAt=now+1000L;
                 JsonArray roster=sourceRoster(mc);
@@ -113,7 +116,7 @@ public final class SpectatorRelay {
         }
         packet.add("players", players);
         lastSourceSamples = players.size();
-        if (ShareInvManager.sendSpectatorState(packet)) { if(spectator) sourceSent++; else viewerSent++; }
+        if (ShareInvManager.sendSpectatorState(packet)) { if(publishSpectators) sourceSent++; else viewerSent++; }
         else sendFailed++;
     }
 
@@ -322,7 +325,7 @@ public final class SpectatorRelay {
     /** Called on Minecraft's thread, after authenticated relay decoding. */
     public static void receive(JsonObject packet) {
         received++;
-        if (!isAliveViewer()) {lastReject="not_alive_viewer";return;}
+        if (!canReceive()) {lastReject="not_viewer";return;}
         try {
             if (!game.equals(packet.get("game").getAsString())) {lastReject="different_game";return;}
             UUID source = parseUuid(packet.get("playerUuid").getAsString());
@@ -443,7 +446,7 @@ public final class SpectatorRelay {
     }
 
     @SubscribeEvent public void onRenderWorld(RenderWorldEvent event) {
-        if (!isAliveViewer() || GHOSTS.isEmpty() || RoleplayMode.isEnabled()
+        if (!canReceive() || GHOSTS.isEmpty() || RoleplayMode.isEnabled()
                 || PlayersPlayMode.getCurrentRenderTarget() != null) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || mc.theWorld != world || mc.thePlayer != local) return;

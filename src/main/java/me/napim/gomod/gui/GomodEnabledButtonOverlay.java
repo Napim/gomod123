@@ -64,10 +64,7 @@ public final class GomodEnabledButtonOverlay {
             GlStateManager.translate(0, 0, 300);
             GlStateManager.enableBlend();
             Gui.drawRect(x, y, x + width, y + height, withAlpha(0x204CAF50, alpha));
-            Gui.drawRect(x, y, x + width, y + 2, withAlpha(0xFF4CAF50, alpha));
-            Gui.drawRect(x, y, x + 2, y + height, withAlpha(0xFF4CAF50, alpha));
-            Gui.drawRect(x, y + height - 2, x + width, y + height, withAlpha(0xFF4CAF50, alpha));
-            Gui.drawRect(x + width - 2, y, x + width, y + height, withAlpha(0xFF4CAF50, alpha));
+            drawBorder(x, y, width, height, withAlpha(0xFF4CAF50, alpha), 1.0F, 1.0F);
         } finally {
             GlStateManager.enableDepth();
             GlStateManager.popMatrix();
@@ -95,56 +92,11 @@ public final class GomodEnabledButtonOverlay {
             int border = withAlpha(0xFF4CAF50, alpha);
             Gui.drawRect(x, y, x + width, y + height, fill);
 
-        long elapsed = System.currentTimeMillis() - startTime;
-        float progress = Math.min(1.0f, (float) elapsed / ANIMATION_DURATION_MS);
-        int borderThickness = 2;
-        float leftRightProgress = Math.min(1.0f, progress * 2.0f);
-        float topBottomProgress = Math.max(0.0f, (progress - 0.5f) * 2.0f);
-
-        int leftCenterY = y + height / 2;
-        int leftMaxPixels = height / 2;
-        int leftUpPixels = (int) (leftMaxPixels * leftRightProgress);
-        int leftDownPixels = (int) (leftMaxPixels * leftRightProgress);
-        if (leftUpPixels > 0) {
-            Gui.drawRect(x, leftCenterY - leftUpPixels, x + borderThickness, leftCenterY, border);
-        }
-        if (leftDownPixels > 0) {
-            Gui.drawRect(x, leftCenterY, x + borderThickness, leftCenterY + leftDownPixels, border);
-        }
-
-        int rightCenterY = y + height / 2;
-        int rightMaxPixels = height / 2;
-        int rightUpPixels = (int) (rightMaxPixels * leftRightProgress);
-        int rightDownPixels = (int) (rightMaxPixels * leftRightProgress);
-        if (rightUpPixels > 0) {
-            Gui.drawRect(x + width - borderThickness, rightCenterY - rightUpPixels, x + width, rightCenterY,
-                    border);
-        }
-        if (rightDownPixels > 0) {
-            Gui.drawRect(x + width - borderThickness, rightCenterY, x + width, rightCenterY + rightDownPixels,
-                    border);
-        }
-
-        int topMaxPixels = width / 2;
-        int topLeftPixels = (int) (topMaxPixels * topBottomProgress);
-        int topRightPixels = (int) (topMaxPixels * topBottomProgress);
-        if (topLeftPixels > 0) {
-            Gui.drawRect(x, y, x + topLeftPixels, y + borderThickness, border);
-        }
-        if (topRightPixels > 0) {
-            Gui.drawRect(x + width - topRightPixels, y, x + width, y + borderThickness, border);
-        }
-
-        int bottomMaxPixels = width / 2;
-        int bottomLeftPixels = (int) (bottomMaxPixels * topBottomProgress);
-        int bottomRightPixels = (int) (bottomMaxPixels * topBottomProgress);
-        if (bottomLeftPixels > 0) {
-            Gui.drawRect(x, y + height - borderThickness, x + bottomLeftPixels, y + height, border);
-        }
-        if (bottomRightPixels > 0) {
-            Gui.drawRect(x + width - bottomRightPixels, y + height - borderThickness, x + width, y + height,
-                    border);
-        }
+            long elapsed = System.currentTimeMillis() - startTime;
+            float progress = Math.min(1.0F, Math.max(0.0F, (float) elapsed / ANIMATION_DURATION_MS));
+            float sideProgress = Math.min(1.0F, progress * 2.0F);
+            float capProgress = Math.max(0.0F, (progress - 0.5F) * 2.0F);
+            drawBorder(x, y, width, height, border, sideProgress, capProgress);
 
             if (progress >= 1.0f) {
                 animationStart.remove(key);
@@ -153,6 +105,38 @@ public final class GomodEnabledButtonOverlay {
             GlStateManager.enableDepth();
             GlStateManager.popMatrix();
         }
+    }
+
+    private static void drawBorder(int x, int y, int width, int height, int color, float sideProgress,
+            float capProgress) {
+        int right = x + width;
+        int bottom = y + height;
+        int sideWidth = Math.min(2, width / 2);
+        int capHeight = Math.min(2, height / 2);
+        int centerY = y + height / 2;
+        int sideTop = centerY - (int) ((centerY - y) * sideProgress);
+        int sideBottom = centerY + (int) ((bottom - centerY) * sideProgress);
+        Gui.drawRect(x, sideTop, x + sideWidth, sideBottom, color);
+        Gui.drawRect(right - sideWidth, sideTop, right, sideBottom, color);
+
+        // The side strips own the corners so each border pixel is blended once.
+        if (capProgress <= 0.0F) {
+            return;
+        }
+        int capLeft = x + sideWidth;
+        int capRight = right - sideWidth;
+        if (capProgress >= 1.0F) {
+            Gui.drawRect(capLeft, y, capRight, y + capHeight, color);
+            Gui.drawRect(capLeft, bottom - capHeight, capRight, bottom, color);
+            return;
+        }
+        int centerX = capLeft + (capRight - capLeft) / 2;
+        int leftEnd = capLeft + (int) ((centerX - capLeft) * capProgress);
+        int rightStart = capRight - (int) ((capRight - centerX) * capProgress);
+        Gui.drawRect(capLeft, y, leftEnd, y + capHeight, color);
+        Gui.drawRect(rightStart, y, capRight, y + capHeight, color);
+        Gui.drawRect(capLeft, bottom - capHeight, leftEnd, bottom, color);
+        Gui.drawRect(rightStart, bottom - capHeight, capRight, bottom, color);
     }
 
     private static int withAlpha(int argb, float alphaMultiplier) {

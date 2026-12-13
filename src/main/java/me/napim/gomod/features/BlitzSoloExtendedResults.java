@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.BiPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -41,6 +42,9 @@ public final class BlitzSoloExtendedResults {
     private static final Pattern PLACEMENT_LINE = Pattern.compile("^(?:1st|2nd|3rd)\\s*-");
     private static final Pattern OFFICIAL_RANKED_RESULT = Pattern.compile(
             "^(?:Winner|1st|2nd|3rd)\\s*-\\s*(\\[[^\\]]+\\])\\s*([A-Za-z0-9_]{3,16})(?=\\s|\\[|\\(|$)",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern OFFICIAL_UNRANKED_RESULT = Pattern.compile(
+            "^(?:Winner|1st|2nd|3rd)\\s*-\\s*([A-Za-z0-9_]{3,16})(?=\\s|\\[|\\(|$)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern WINNER_KIT_LINE = Pattern.compile(
             "^Winner\\s*-\\s*(?:\\[[^\\]]+\\]\\s*)*([A-Za-z0-9_]{3,16})(?:\\s*\\[[^\\]]+\\])*\\s*\\(([^()]+)\\)\\s*$",
@@ -90,6 +94,8 @@ public final class BlitzSoloExtendedResults {
     private final Map<String, String> observedFormattedNames = new HashMap<String, String>();
     /** Exact rank/name pairs announced by Hypixel's winner and top-three result rows. */
     private final Map<String, String> officialResultRankNames = new HashMap<String, String>();
+    /** Players announced without a rank bracket in Hypixel's winner or top-three result rows. */
+    private final Set<String> officialUnrankedResultNames = new HashSet<String>();
     private final Set<String> knownMessagePlayers = new HashSet<String>();
     private List<String> deathmatchPlayersSnapshot = Collections.emptyList();
     private List<String> liveDeathmatchPlayers = Collections.emptyList();
@@ -813,13 +819,20 @@ public final class BlitzSoloExtendedResults {
         if (mc == null || mc.thePlayer == null || deathmatchPlayersSnapshot == null || deathmatchPlayersSnapshot.isEmpty()) {
             return;
         }
+        String localRealIgn = mc.thePlayer.getName();
+        String localHypixelNick = resolveLocalHypixelNick(mc);
+        List<String> displayPlayers = dedupeDeathmatchPlayers(deathmatchPlayersSnapshot, localRealIgn,
+                localHypixelNick, BlitzSoloExtendedResults::samePlayerByAlias);
+        if (displayPlayers.isEmpty()) {
+            return;
+        }
         printCenteredLine(mc, EnumChatFormatting.DARK_GREEN + "Deathmatch players:");
         int maxLineWidth = mc.fontRendererObj == null
                 ? Integer.MAX_VALUE
                 : Math.max(40, mc.fontRendererObj.getStringWidth(resultDividerForCard) - 12);
         String separator = EnumChatFormatting.GRAY + ", ";
         StringBuilder contents = new StringBuilder();
-        for (String playerName : deathmatchPlayersSnapshot) {
+        for (String playerName : displayPlayers) {
             String formattedName = formatDeathmatchPlayerName(playerName);
             if (formattedName == null || formattedName.isEmpty()) {
                 continue;
@@ -1039,6 +1052,10 @@ public final class BlitzSoloExtendedResults {
                 return rewriteLocalDisguiseNameForResults(normalizedOfficialName, trimmed);
             }
         }
+        if (officialUnrankedResultNames.contains(trimmed.toLowerCase(Locale.ROOT))) {
+            return rewriteLocalDisguiseNameForResults(EnumChatFormatting.GRAY + trimmed + EnumChatFormatting.RESET,
+                    trimmed);
+        }
         // Result placement and winner lines arrive after the GAME OVER snapshot and are the strongest evidence for
         // a nick's displayed rank. Prefer them over API/TAB caches that may hold only spectator-gray name text.
         String formatted = normalizeRankFormattedName(trimmed,
@@ -1168,12 +1185,13 @@ public final class BlitzSoloExtendedResults {
         if (playerName == null || playerName.trim().isEmpty() || formattedNames == null || formattedNames.isEmpty()) {
             return null;
         }
+        String trimmedPlayer = playerName.trim();
         for (Map.Entry<String, String> entry : formattedNames.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null
-                    || !samePlayerByAlias(entry.getKey(), playerName)) {
+                    || !entry.getKey().trim().equalsIgnoreCase(trimmedPlayer)) {
                 continue;
             }
-            String normalized = normalizeRankFormattedName(playerName, entry.getValue());
+            String normalized = normalizeRankFormattedName(trimmedPlayer, entry.getValue());
             if (normalized != null) {
                 return normalized;
             }
@@ -1351,21 +1369,15 @@ public final class BlitzSoloExtendedResults {
             return null;
         }
         String trimmed = name.trim();
-        for (String lookupName : KillCounter.getLookupNamesForResults(trimmed)) {
-            if (lookupName == null || lookupName.trim().isEmpty()) {
-                continue;
-            }
-            String rankTag = HypixelTabStatsRankCache.getFormattedRankTag(lookupName);
-            if (rankTag == null || rankTag.isEmpty()) {
-                continue;
-            }
-            String nameColor = HypixelTabStatsRankCache.getUsernameColorFormattingPreferKeys(lookupName, trimmed);
-            if (nameColor == null || nameColor.isEmpty()) {
-                nameColor = EnumChatFormatting.WHITE.toString();
-            }
-            return rankTag + " " + nameColor + trimmed + EnumChatFormatting.RESET;
+        String rankTag = HypixelTabStatsRankCache.getFormattedRankTag(trimmed);
+        if (rankTag == null || rankTag.isEmpty()) {
+            return null;
         }
-        return null;
+        String nameColor = HypixelTabStatsRankCache.getUsernameColorFormattingPreferKeys(trimmed, trimmed);
+        if (nameColor == null || nameColor.isEmpty()) {
+            nameColor = EnumChatFormatting.WHITE.toString();
+        }
+        return rankTag + " " + nameColor + trimmed + EnumChatFormatting.RESET;
     }
 
     private static Map<String, String> snapshotKits(Map<String, Integer> kills) {
@@ -1474,22 +1486,36 @@ public final class BlitzSoloExtendedResults {
     }
 
     private void captureOfficialResultRankName(String name, String plainLine, String formattedLine) {
-        Matcher row = OFFICIAL_RANKED_RESULT.matcher(plainLine.trim());
-        if (!row.find() || !row.group(2).equalsIgnoreCase(name)) return;
+        if (name == null || name.trim().isEmpty() || plainLine == null) {
+            return;
+        }
+        String trimmedName = name.trim();
+        String key = trimmedName.toLowerCase(Locale.ROOT);
+        String trimmedLine = plainLine.trim();
+        Matcher row = OFFICIAL_RANKED_RESULT.matcher(trimmedLine);
+        if (!row.find() || !row.group(2).equalsIgnoreCase(trimmedName)) {
+            Matcher unrankedRow = OFFICIAL_UNRANKED_RESULT.matcher(trimmedLine);
+            if (unrankedRow.find() && unrankedRow.group(1).equalsIgnoreCase(trimmedName)
+                    && !officialResultRankNames.containsKey(key)) {
+                officialUnrankedResultNames.add(key);
+            }
+            return;
+        }
         String rank = row.group(1);
         String rankKey = rank.toUpperCase(Locale.ROOT);
-        String normalized = normalizeRankFormattedName(name, extractFormattedChatName(formattedLine, name));
+        String normalized = normalizeRankFormattedName(trimmedName, extractFormattedChatName(formattedLine, trimmedName));
         String visible = normalized == null ? null : EnumChatFormatting.getTextWithoutFormattingCodes(normalized);
-        if (visible == null || !visible.trim().equalsIgnoreCase(rank + " " + name)) {
+        if (visible == null || !visible.trim().equalsIgnoreCase(rank + " " + trimmedName)) {
             // A nick may be absent/rewritten in the formatted component. The official plain row
             // still supplies its exact rank; a failed formatting slice must never discard that rank.
             String color = rankKey.startsWith("[VIP") ? EnumChatFormatting.GREEN.toString()
                     : rankKey.startsWith("[MVP++") ? EnumChatFormatting.GOLD.toString()
                     : rankKey.startsWith("[MVP") ? EnumChatFormatting.AQUA.toString()
                     : EnumChatFormatting.WHITE.toString();
-            normalized = color + rank + " " + color + name + EnumChatFormatting.RESET;
+            normalized = color + rank + " " + color + trimmedName + EnumChatFormatting.RESET;
         }
-        officialResultRankNames.put(name.trim().toLowerCase(Locale.ROOT), normalized);
+        officialUnrankedResultNames.remove(key);
+        officialResultRankNames.put(key, normalized);
     }
 
     private static boolean isResultDivider(String message) {
@@ -1535,6 +1561,7 @@ public final class BlitzSoloExtendedResults {
         liveRemoteDisguiseNameSnapshot.clear();
         observedFormattedNames.clear();
         officialResultRankNames.clear();
+        officialUnrankedResultNames.clear();
         knownMessagePlayers.clear();
         messageTrackingActive = false;
         teamsMessageMode = false;
@@ -1606,6 +1633,7 @@ public final class BlitzSoloExtendedResults {
         liveRemoteDisguiseNameSnapshot.clear();
         observedFormattedNames.clear();
         officialResultRankNames.clear();
+        officialUnrankedResultNames.clear();
         knownMessagePlayers.clear();
         messageCountSnapshot = Collections.emptyMap();
         messageTextSnapshot = Collections.emptyMap();
@@ -1974,10 +2002,86 @@ public final class BlitzSoloExtendedResults {
         return value.replace("§", "<SECTION>").replace("\n", "\\n");
     }
 
+    /** Reads the local player's server nickname from their current TAB entry. */
+    public static String resolveLocalHypixelNick(Minecraft mc) {
+        if (mc == null || mc.thePlayer == null || LocalDisguise.isEnabled()) {
+            return null;
+        }
+        String realName = mc.thePlayer.getName();
+        if (realName == null || realName.trim().isEmpty() || mc.getNetHandler() == null) {
+            return null;
+        }
+        net.minecraft.client.network.NetworkPlayerInfo selfInfo =
+                mc.getNetHandler().getPlayerInfo(mc.thePlayer.getUniqueID());
+        if (selfInfo == null) {
+            return null;
+        }
+        String candidate = selfInfo.getGameProfile() != null ? selfInfo.getGameProfile().getName() : null;
+        if (candidate == null || candidate.trim().isEmpty() || candidate.trim().equalsIgnoreCase(realName.trim())) {
+            candidate = TabDuplicateNickResolver.getVisibleTabUsernamePublic(selfInfo);
+        }
+        if (candidate == null) {
+            return null;
+        }
+        String trimmed = candidate.trim();
+        if (!trimmed.matches("[A-Za-z0-9_]{3,16}") || trimmed.equalsIgnoreCase(realName.trim())) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    static List<String> dedupeDeathmatchPlayers(List<String> players, String localRealIgn,
+                                                String localHypixelNick,
+                                                BiPredicate<String, String> aliasMatcher) {
+        if (players == null || players.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String trimmedReal = localRealIgn == null ? "" : localRealIgn.trim();
+        String trimmedNick = localHypixelNick == null ? "" : localHypixelNick.trim();
+        boolean hasSeparateNick = !trimmedReal.isEmpty() && !trimmedNick.isEmpty()
+                && !trimmedReal.equalsIgnoreCase(trimmedNick);
+
+        List<String> deduped = new ArrayList<String>();
+        for (String entry : players) {
+            if (entry == null || entry.trim().isEmpty()) {
+                continue;
+            }
+            String candidate = entry.trim();
+            if (hasSeparateNick && candidate.equalsIgnoreCase(trimmedReal)) {
+                candidate = trimmedNick;
+            }
+            int matchedIndex = -1;
+            for (int i = 0; i < deduped.size(); i++) {
+                String existing = deduped.get(i);
+                if (existing.equalsIgnoreCase(candidate)
+                        || (aliasMatcher != null && aliasMatcher.test(existing, candidate))
+                        || (hasSeparateNick
+                                && ((existing.equalsIgnoreCase(trimmedReal) && candidate.equalsIgnoreCase(trimmedNick))
+                                || (existing.equalsIgnoreCase(trimmedNick) && candidate.equalsIgnoreCase(trimmedReal))))) {
+                    matchedIndex = i;
+                    break;
+                }
+            }
+            if (matchedIndex < 0) {
+                deduped.add(candidate);
+            } else {
+                String existing = deduped.get(matchedIndex);
+                if (!trimmedReal.isEmpty()
+                        && existing.equalsIgnoreCase(trimmedReal)
+                        && !candidate.equalsIgnoreCase(trimmedReal)) {
+                    deduped.set(matchedIndex, candidate);
+                }
+            }
+        }
+        Collections.sort(deduped, String.CASE_INSENSITIVE_ORDER);
+        return deduped;
+    }
+
     private static List<String> snapshotCurrentWorldPlayers(Minecraft mc) {
         if (mc == null || mc.theWorld == null) {
             return Collections.emptyList();
         }
+        String localHypixelNick = resolveLocalHypixelNick(mc);
         List<String> names = new ArrayList<String>();
         Set<String> seenLower = new HashSet<String>();
         for (Object object : mc.theWorld.playerEntities) {
@@ -1985,7 +2089,8 @@ public final class BlitzSoloExtendedResults {
                 continue;
             }
             EntityPlayer player = (EntityPlayer) object;
-            String name = player.getName();
+            String name = player == mc.thePlayer && localHypixelNick != null
+                    ? localHypixelNick : player.getName();
             if (name == null || name.trim().isEmpty()) {
                 continue;
             }
@@ -2003,20 +2108,13 @@ public final class BlitzSoloExtendedResults {
         if (current.isEmpty()) {
             return;
         }
-        Set<String> seenLower = new HashSet<String>();
-        List<String> merged = new ArrayList<String>();
-        for (String name : liveDeathmatchPlayers) {
-            if (name != null && seenLower.add(name.toLowerCase(Locale.ROOT))) {
-                merged.add(name);
-            }
-        }
-        for (String name : current) {
-            if (name != null && seenLower.add(name.toLowerCase(Locale.ROOT))) {
-                merged.add(name);
-            }
-        }
-        Collections.sort(merged, String.CASE_INSENSITIVE_ORDER);
-        liveDeathmatchPlayers = merged;
+        List<String> combined = new ArrayList<String>(liveDeathmatchPlayers.size() + current.size());
+        combined.addAll(liveDeathmatchPlayers);
+        combined.addAll(current);
+        String localRealIgn = mc != null && mc.thePlayer != null ? mc.thePlayer.getName() : null;
+        String localHypixelNick = resolveLocalHypixelNick(mc);
+        liveDeathmatchPlayers = dedupeDeathmatchPlayers(combined, localRealIgn, localHypixelNick,
+                BlitzSoloExtendedResults::samePlayerByAlias);
     }
 
     private void addDeathmatchPlayersFromKillLine(String message) {
@@ -2036,19 +2134,14 @@ public final class BlitzSoloExtendedResults {
         if (name == null || name.trim().isEmpty()) {
             return;
         }
-        String trimmed = name.trim();
-        Set<String> seenLower = new HashSet<String>();
-        List<String> merged = new ArrayList<String>();
-        for (String existing : liveDeathmatchPlayers) {
-            if (existing != null && seenLower.add(existing.toLowerCase(Locale.ROOT))) {
-                merged.add(existing);
-            }
-        }
-        if (seenLower.add(trimmed.toLowerCase(Locale.ROOT))) {
-            merged.add(trimmed);
-        }
-        Collections.sort(merged, String.CASE_INSENSITIVE_ORDER);
-        liveDeathmatchPlayers = merged;
+        List<String> combined = new ArrayList<String>(liveDeathmatchPlayers.size() + 1);
+        combined.addAll(liveDeathmatchPlayers);
+        combined.add(name.trim());
+        Minecraft mc = Minecraft.getMinecraft();
+        String localRealIgn = mc != null && mc.thePlayer != null ? mc.thePlayer.getName() : null;
+        String localHypixelNick = resolveLocalHypixelNick(mc);
+        liveDeathmatchPlayers = dedupeDeathmatchPlayers(combined, localRealIgn, localHypixelNick,
+                BlitzSoloExtendedResults::samePlayerByAlias);
     }
 
     private void writeDebugCapture() {

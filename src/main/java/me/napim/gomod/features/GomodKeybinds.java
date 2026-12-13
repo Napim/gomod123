@@ -40,6 +40,7 @@ public final class GomodKeybinds {
     private static final KeyBinding OPEN_GOMOD_MENU = new KeyBinding("key.gomod123.open_menu", 0, CATEGORY);
     /** Social hotkey is config-only ({@link #handleGomodFriendsListOpen}) — not in vanilla Controls (Tab conflict). */
     private static final KeyBinding BARRIER_VISIBILITY_TOGGLE = new KeyBinding("key.gomod123.barrier_visibility.toggle", 0, CATEGORY);
+    private static final KeyBinding GLASS_VISIBILITY_TOGGLE = new KeyBinding("key.gomod123.glass_visibility.toggle", 0, CATEGORY);
     private static final KeyBinding SELF_OPACITY_TOGGLE = new KeyBinding("key.gomod123.self_opacity.toggle", 0, CATEGORY);
     private static final KeyBinding BLOCKS_FINDER_TOGGLE = new KeyBinding("key.gomod123.blocks_finder.toggle", 0, CATEGORY);
     /** Hold + scroll wheel to adjust block-finder world opacity in-game. */
@@ -58,6 +59,7 @@ public final class GomodKeybinds {
     private static int lastChatMovementCode = Integer.MIN_VALUE;
     private static int lastOpenMenuCode = Integer.MIN_VALUE;
     private static int lastBarrierVisibilityToggleCode = Integer.MIN_VALUE;
+    private static int lastGlassVisibilityToggleCode = Integer.MIN_VALUE;
     private static int lastSelfOpacityToggleCode = Integer.MIN_VALUE;
     private static int lastBlocksFinderToggleCode = Integer.MIN_VALUE;
     private static int lastBlocksFinderWorldOpacityCode = Integer.MIN_VALUE;
@@ -93,6 +95,7 @@ public final class GomodKeybinds {
         registerKeyBinding(CHAT_MOVEMENT);
         registerKeyBinding(OPEN_GOMOD_MENU);
         registerKeyBinding(BARRIER_VISIBILITY_TOGGLE);
+        registerKeyBinding(GLASS_VISIBILITY_TOGGLE);
         registerKeyBinding(SELF_OPACITY_TOGGLE);
         registerKeyBinding(BLOCKS_FINDER_TOGGLE);
         registerKeyBinding(BLOCKS_FINDER_WORLD_OPACITY);
@@ -159,11 +162,13 @@ public final class GomodKeybinds {
         syncChatMovement();
         syncOpenMenu();
         syncBarrierVisibilityToggle();
+        syncGlassVisibilityToggle();
         syncSelfOpacityToggle();
         syncBlocksFinderToggle();
         syncBlocksFinderWorldOpacity();
         handleGomodFriendsListOpen();
         handleBarrierVisibilityToggle();
+        handleGlassVisibilityToggle();
         handleSelfOpacityToggle();
         handleOpenGomodMenuKeybind();
         ChatMovement.onClientTickEnd();
@@ -207,6 +212,7 @@ public final class GomodKeybinds {
         applyKeyCode(CHAT_MOVEMENT, ConfigManager.getChatMovementKeyCode());
         applyKeyCode(OPEN_GOMOD_MENU, ConfigManager.getGomodMenuKeyCode(OPEN_GOMOD_MENU.getKeyCode()));
         applyKeyCode(BARRIER_VISIBILITY_TOGGLE, ConfigManager.getBarrierVisibilityKeyCode());
+        applyKeyCode(GLASS_VISIBILITY_TOGGLE, ConfigManager.getGlassVisibilityKeyCode());
         applyKeyCode(SELF_OPACITY_TOGGLE, ConfigManager.getSelfOpacityKeyCode());
         applyKeyCode(BLOCKS_FINDER_TOGGLE, ConfigManager.getBlocksFinderKeyCode());
         applyKeyCode(BLOCKS_FINDER_WORLD_OPACITY, ConfigManager.getBlocksFinderWorldOpacityKeyCode());
@@ -457,6 +463,16 @@ public final class GomodKeybinds {
         lastBarrierVisibilityToggleCode = code;
     }
 
+    /** Called from {@link me.napim.gomod.gui.BarrierVisibilitySettingsGUI} when capturing a new glass key. */
+    public static void applyGlassVisibilityKeyCode(int code) {
+        if (!registered) {
+            return;
+        }
+        ConfigManager.setGlassVisibilityKeyCode(code);
+        applyKeyCode(GLASS_VISIBILITY_TOGGLE, code);
+        lastGlassVisibilityToggleCode = code;
+    }
+
     /** Called from Self Opacity settings after capturing a new key. */
     public static void applySelfOpacityKeyCode(int code) {
         ConfigManager.setSelfOpacityKeyCode(code);
@@ -543,6 +559,7 @@ public final class GomodKeybinds {
         lastChatMovementCode = CHAT_MOVEMENT.getKeyCode();
         lastOpenMenuCode = OPEN_GOMOD_MENU.getKeyCode();
         lastBarrierVisibilityToggleCode = BARRIER_VISIBILITY_TOGGLE.getKeyCode();
+        lastGlassVisibilityToggleCode = GLASS_VISIBILITY_TOGGLE.getKeyCode();
         lastSelfOpacityToggleCode = SELF_OPACITY_TOGGLE.getKeyCode();
         lastBlocksFinderToggleCode = BLOCKS_FINDER_TOGGLE.getKeyCode();
         lastBlocksFinderWorldOpacityCode = BLOCKS_FINDER_WORLD_OPACITY.getKeyCode();
@@ -734,6 +751,39 @@ public final class GomodKeybinds {
         }
     }
 
+    private static void syncGlassVisibilityToggle() {
+        int bindingCode = GLASS_VISIBILITY_TOGGLE.getKeyCode();
+        if (bindingCode != lastGlassVisibilityToggleCode) {
+            ConfigManager.setGlassVisibilityKeyCode(bindingCode);
+            lastGlassVisibilityToggleCode = bindingCode;
+            return;
+        }
+        int configCode = ConfigManager.getGlassVisibilityKeyCode();
+        if (configCode != lastGlassVisibilityToggleCode) {
+            applyKeyCode(GLASS_VISIBILITY_TOGGLE, configCode);
+            lastGlassVisibilityToggleCode = configCode;
+        }
+    }
+
+    private static void handleGlassVisibilityToggle() {
+        if (GLASS_VISIBILITY_TOGGLE.getKeyCode() == 0) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.thePlayer == null) {
+            return;
+        }
+        if (mc.currentScreen != null) {
+            return;
+        }
+        if (GLASS_VISIBILITY_TOGGLE.isPressed()) {
+            BarrierVisibility.toggleGlassWithRendererReload();
+            boolean on = ConfigManager.isGlassVisibilityEnabled();
+            String state = on ? "\u00a7aON" : "\u00a7cOFF";
+            Main.sendMessage(Main.CHAT_PREFIX + "Glass blocks: " + state);
+        }
+    }
+
     private static void handleSelfOpacityToggle() {
         int code = ConfigManager.getSelfOpacityKeyCode();
         if (code == 0) {
@@ -780,6 +830,7 @@ public final class GomodKeybinds {
         putTranslation("key.gomod123.perspective.reset_distance", "Adv. render distance");
         putTranslation("key.gomod123.perspective.zoom_hold", "Adv. perspective: Zoom hold key");
         putTranslation("key.gomod123.barrier_visibility.toggle", "Barrier blocks");
+        putTranslation("key.gomod123.glass_visibility.toggle", "Glass blocks");
         putTranslation("key.gomod123.self_opacity.toggle", "Self opacity");
         putTranslation("key.gomod123.blocks_finder.toggle", "Blocks finder");
         putTranslation("key.gomod123.blocks_finder.world_opacity", "Blocks finder: World opacity");

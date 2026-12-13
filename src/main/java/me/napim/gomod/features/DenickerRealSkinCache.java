@@ -255,7 +255,11 @@ public final class DenickerRealSkinCache {
     }
 
     private static SkinPayload fetchSkinPayload(UUID uuid) {
-        JsonObject sessionProfile = fetchJson(MojangProfileApi.profileJsonUrl(normalizeUuid(uuid)));
+        String undashed = normalizeUuid(uuid);
+        JsonObject sessionProfile = fetchJson(MojangProfileApi.mowojangSessionProfileUrl(undashed));
+        if (sessionProfile == null) {
+            sessionProfile = fetchJson(MojangProfileApi.profileJsonUrl(undashed));
+        }
         if (sessionProfile == null) {
             return null;
         }

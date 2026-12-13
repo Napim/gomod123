@@ -63,6 +63,13 @@ public abstract class FontRendererMixin {
         }
     }
 
+    @Inject(method = "renderString", at = @At("RETURN"), require = 0)
+    private void gomod$eventTimerBelowBossText(String text, float x, float y, int color, boolean dropShadow,
+            CallbackInfoReturnable<Integer> cir) {
+        if (!dropShadow) me.napim.gomod.features.DeathmatchTimerBossBar.afterBossText(
+                (FontRenderer) (Object) this, text, x, y);
+    }
+
     @Inject(method = "renderString", at = @At("HEAD"), require = 0)
     private void gomod$captureEntityFontDraw(String text, float x, float y, int color, boolean dropShadow,
             CallbackInfoReturnable<Integer> cir) {

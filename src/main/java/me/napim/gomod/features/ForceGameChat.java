@@ -48,6 +48,8 @@ public final class ForceGameChat {
         boolean inPregameOrHub = syncRoundBoundary(mc, enabled);
         String blocked = blockedReason(mc, enabled, inPregameOrHub);
         if(!blocked.isEmpty()) {stop();lastGate=blocked;world=player=null;return false;}
+        boolean spectator = VisibleSpecs.isLocalEligibleForVisibleSpecsOpacity(mc);
+        boolean receiveOnly = SpectatorPrivacy.blocks(mc, spectator);
         long now=System.currentTimeMillis();
         if(world!=mc.theWorld || player!=mc.thePlayer) {
             stop();LEDGER.clear();world=mc.theWorld;player=mc.thePlayer;
@@ -58,9 +60,9 @@ public final class ForceGameChat {
             if(!current.equals(game)){stop();LEDGER.clear();game=current;session=UUID.randomUUID().toString();sequence=0;}
             nextContext=now+1000;
         }
-        String currentRole=VisibleSpecs.isLocalEligibleForVisibleSpecsOpacity(mc)?"spectator":"alive";
+        String currentRole=spectator?"spectator":"alive";
         if(game.isEmpty()) {lastGate="missing_game_id";return false;}
-        lastGate="ready";
+        lastGate=receiveOnly?"nick_privacy_receive_only":"ready";
         if(!currentRole.equals(role)){role=currentRole;nextState=0;}
         if(now>=nextState) {
             JsonObject state=new JsonObject();state.addProperty("type","game_chat_state");state.addProperty("game",game);
@@ -112,6 +114,7 @@ public final class ForceGameChat {
         int delete=LEDGER.natural(line.key,System.currentTimeMillis());
         if(delete!=0 && mc!=null && mc.ingameGUI!=null) mc.ingameGUI.getChatGUI().deleteChatLine(delete);
         if(!active)return;
+        if (SpectatorPrivacy.blocks(mc, "spectator".equals(role))) return;
         if(!knownSpeaker(mc,line.speaker)){unknownSpeakers++;return;}
         if(!line.channel.equals(role)){wrongChannels++;return;}
         JsonObject packet=new JsonObject();packet.addProperty("type","game_chat_message");packet.addProperty("game",game);

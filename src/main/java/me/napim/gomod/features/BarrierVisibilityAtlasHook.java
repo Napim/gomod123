@@ -37,14 +37,21 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class BarrierVisibilityAtlasHook {
 
     public static final ResourceLocation BARRIER_SPRITE = new ResourceLocation("minecraft", "blocks/barrier");
+    public static final ResourceLocation GLASS_SPRITE = new ResourceLocation("minecraft", "blocks/glass");
+    public static final ResourceLocation GLASS_TEXTURE = new ResourceLocation("minecraft", "textures/blocks/glass.png");
 
     private static final int MAX_TICK_ATTEMPTS = 5;
     private static volatile TextureAtlasSprite barrierSprite;
+    private static volatile TextureAtlasSprite glassSprite;
     private static volatile String lastUploadError;
+    private static volatile String lastGlassUploadError;
     /** False until {@link #applyStyleNow} succeeds with the current {@link ConfigManager} color/style. */
     private static volatile boolean savedStyleApplied;
+    private static volatile boolean savedGlassStyleApplied;
     private static int applyRetryCooldownTicks;
     private static int tickAttempts;
+    private static int glassApplyRetryCooldownTicks;
+    private static int glassTickAttempts;
 
     private static final ConcurrentHashMap<String, BufferedImage> PNG_CACHE = new ConcurrentHashMap<String, BufferedImage>();
 
@@ -67,8 +74,10 @@ public final class BarrierVisibilityAtlasHook {
                 return;
             }
             barrierSprite = event.map.getAtlasSprite(BARRIER_SPRITE.toString());
+            glassSprite = event.map.getAtlasSprite(GLASS_SPRITE.toString());
             invalidateSavedStyleApplication();
             applyStyleNow(ConfigManager.getBarrierVisibilityStyle());
+            applyGlassStyleNow(ConfigManager.getGlassVisibilityStyle());
         } catch (Throwable t) {
             log("post-stitch lookup failed: " + t);
         }
@@ -88,6 +97,13 @@ public final class BarrierVisibilityAtlasHook {
         savedStyleApplied = false;
         applyRetryCooldownTicks = 0;
         tickAttempts = 0;
+        invalidateSavedGlassStyleApplication();
+    }
+
+    public static void invalidateSavedGlassStyleApplication() {
+        savedGlassStyleApplied = false;
+        glassApplyRetryCooldownTicks = 0;
+        glassTickAttempts = 0;
     }
 
     public static void scheduleApplySavedStyle() {
@@ -96,16 +112,21 @@ public final class BarrierVisibilityAtlasHook {
     }
 
     public static void clientTickRetryApplyIfNeeded() {
-        if (savedStyleApplied || tickAttempts >= MAX_TICK_ATTEMPTS) {
-            return;
+        if (!savedStyleApplied && tickAttempts < MAX_TICK_ATTEMPTS) {
+            if (applyRetryCooldownTicks > 0) {
+                applyRetryCooldownTicks--;
+            } else if (!tryApplySavedStyle()) {
+                applyRetryCooldownTicks = 10 << tickAttempts;
+                tickAttempts++;
+            }
         }
-        if (applyRetryCooldownTicks > 0) {
-            applyRetryCooldownTicks--;
-            return;
-        }
-        if (!tryApplySavedStyle()) {
-            applyRetryCooldownTicks = 10 << tickAttempts;
-            tickAttempts++;
+        if (!savedGlassStyleApplied && glassTickAttempts < MAX_TICK_ATTEMPTS) {
+            if (glassApplyRetryCooldownTicks > 0) {
+                glassApplyRetryCooldownTicks--;
+            } else if (!tryApplySavedGlassStyle()) {
+                glassApplyRetryCooldownTicks = 10 << glassTickAttempts;
+                glassTickAttempts++;
+            }
         }
     }
 
@@ -119,7 +140,10 @@ public final class BarrierVisibilityAtlasHook {
         if (mc == null) {
             return;
         }
-        Runnable run = BarrierVisibilityAtlasHook::tryApplySavedStyle;
+        Runnable run = () -> {
+            tryApplySavedStyle();
+            tryApplySavedGlassStyle();
+        };
         try {
             if (mc.isCallingFromMinecraftThread()) {
                 run.run();
@@ -144,6 +168,21 @@ public final class BarrierVisibilityAtlasHook {
         }
         if (applyStyleNow(ConfigManager.getBarrierVisibilityStyle())) {
             savedStyleApplied = true;
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean tryApplySavedGlassStyle() {
+        if (savedGlassStyleApplied) {
+            return true;
+        }
+        if (!ConfigManager.isGlassVisibilityEnabled()) {
+            savedGlassStyleApplied = true;
+            return true;
+        }
+        if (applyGlassStyleNow(ConfigManager.getGlassVisibilityStyle())) {
+            savedGlassStyleApplied = true;
             return true;
         }
         return false;
@@ -179,59 +218,10 @@ public final class BarrierVisibilityAtlasHook {
             base.getRGB(0, 0, w, h, mip0, 0, w);
             multiplyMip0AlphaByPercent(mip0, ConfigManager.getBarrierVisibilityOpacityPercent());
 
-            // During the initial stitch, TextureManager may not have registered this atlas yet.
-            GlStateManager.bindTexture(map.getGlTextureId());
             barrierSprite = s;
-
-            int prevAlign = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
-            int prevRowLength = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
-            int prevUnpackBuffer = GLContext.getCapabilities().OpenGL21
-                    ? GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) : 0;
-
-            try {
-                // The upload uses CPU memory. A bound unpack buffer makes GL interpret it as an offset.
-                if (prevUnpackBuffer != 0) {
-                    GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
-                }
-                GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
-                int[] curPixels = mip0;
-                int curW = w;
-                int curH = h;
-                int mipLevels = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL);
-                int originX = s.getOriginX();
-                int originY = s.getOriginY();
-
-                for (int level = 0; level <= mipLevels; level++) {
-                    // The atlas can allocate fewer mip levels than the graphics setting requests.
-                    if (GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, level, GL11.GL_TEXTURE_WIDTH) == 0) {
-                        if (level == 0) {
-                            return failed("block atlas has no texture storage yet");
-                        }
-                        break;
-                    }
-                    GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, curW);
-                    uploadLevel(level, originX >> level, originY >> level, curW, curH, curPixels);
-
-                    if (curW <= 1 && curH <= 1) {
-                        break;
-                    }
-                    int nextW = Math.max(1, curW >> 1);
-                    int nextH = Math.max(1, curH >> 1);
-                    curPixels = downsampleAverage(curPixels, curW, curH, nextW, nextH);
-                    curW = nextW;
-                    curH = nextH;
-                }
-            } finally {
-                GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, prevAlign);
-                GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, prevRowLength);
-                if (prevUnpackBuffer != 0) {
-                    GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, prevUnpackBuffer);
-                }
-            }
-
-            int err = GL11.glGetError();
-            if (err != GL11.GL_NO_ERROR) {
-                return failed("glTexSubImage2D returned GL error 0x" + Integer.toHexString(err));
+            String uploadError = uploadSpriteMips(map, s, w, h, mip0);
+            if (uploadError != null) {
+                return failed(uploadError);
             }
             lastUploadError = null;
             savedStyleApplied = true;
@@ -239,6 +229,106 @@ public final class BarrierVisibilityAtlasHook {
         } catch (Throwable t) {
             return failed("threw " + t);
         }
+    }
+
+    public static boolean applyGlassStyleNow(String style) {
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc == null) {
+                return failedGlass("no Minecraft instance");
+            }
+            TextureMap map = mc.getTextureMapBlocks();
+            if (map == null) {
+                return failedGlass("getTextureMapBlocks() == null");
+            }
+            TextureAtlasSprite s = map.getAtlasSprite(GLASS_SPRITE.toString());
+            if (s == null) {
+                return failedGlass("glass atlas sprite not found");
+            }
+            if (s.getIconName() != null && s.getIconName().contains("missingno")) {
+                return failedGlass("glass sprite is missingno — atlas needs rebuild first");
+            }
+
+            int w = s.getIconWidth();
+            int h = s.getIconHeight();
+
+            BufferedImage base = buildGlassBaseImage(style, w, h);
+            if (base == null) {
+                return failedGlass("glass base image build returned null");
+            }
+
+            int[] mip0 = new int[w * h];
+            base.getRGB(0, 0, w, h, mip0, 0, w);
+            multiplyMip0AlphaByPercent(mip0, ConfigManager.getGlassVisibilityOpacityPercent());
+
+            glassSprite = s;
+            String uploadError = uploadSpriteMips(map, s, w, h, mip0);
+            if (uploadError != null) {
+                return failedGlass(uploadError);
+            }
+            lastGlassUploadError = null;
+            savedGlassStyleApplied = true;
+            return true;
+        } catch (Throwable t) {
+            return failedGlass("threw " + t);
+        }
+    }
+
+    private static String uploadSpriteMips(TextureMap map, TextureAtlasSprite s, int w, int h, int[] mip0) {
+        // During the initial stitch, TextureManager may not have registered this atlas yet.
+        GlStateManager.bindTexture(map.getGlTextureId());
+
+        int prevAlign = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
+        int prevRowLength = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
+        int prevUnpackBuffer = GLContext.getCapabilities().OpenGL21
+                ? GL11.glGetInteger(GL21.GL_PIXEL_UNPACK_BUFFER_BINDING) : 0;
+
+        try {
+            // The upload uses CPU memory. A bound unpack buffer makes GL interpret it as an offset.
+            if (prevUnpackBuffer != 0) {
+                GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0);
+            }
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4);
+            int[] curPixels = mip0;
+            int curW = w;
+            int curH = h;
+            int mipLevels = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL12.GL_TEXTURE_MAX_LEVEL);
+            int originX = s.getOriginX();
+            int originY = s.getOriginY();
+
+            for (int level = 0; level <= mipLevels; level++) {
+                // The atlas can allocate fewer mip levels than the graphics setting requests.
+                if (GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, level, GL11.GL_TEXTURE_WIDTH) == 0) {
+                    if (level == 0) {
+                        return "block atlas has no texture storage yet";
+                    }
+                    break;
+                }
+                GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, curW);
+                uploadLevel(level, originX >> level, originY >> level, curW, curH, curPixels);
+
+                if (curW <= 1 && curH <= 1) {
+                    break;
+                }
+                int nextW = Math.max(1, curW >> 1);
+                int nextH = Math.max(1, curH >> 1);
+                curPixels = downsampleAverage(curPixels, curW, curH, nextW, nextH);
+                curW = nextW;
+                curH = nextH;
+            }
+        } finally {
+            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, prevAlign);
+            GL11.glPixelStorei(GL11.GL_UNPACK_ROW_LENGTH, prevRowLength);
+            if (prevUnpackBuffer != 0) {
+                GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, prevUnpackBuffer);
+            }
+        }
+
+        int err = GL11.glGetError();
+        if (err != GL11.GL_NO_ERROR) {
+            return "glTexSubImage2D returned GL error 0x" + Integer.toHexString(err);
+        }
+        return null;
     }
 
     /**
@@ -355,6 +445,41 @@ public final class BarrierVisibilityAtlasHook {
         return img;
     }
 
+    private static BufferedImage buildGlassBaseImage(String style, int w, int h) throws IOException {
+        String id = BarrierVisibilityStyles.normalize(style);
+        if (BarrierVisibilityStyles.OUTLINE.equals(id)) {
+            return buildGlassBaseImageFromSource(null, id, w, h,
+                    ConfigManager.getGlassOutlineThickness(),
+                    ConfigManager.getGlassOutlineColorArgb());
+        }
+        BufferedImage img = loadPngCached(GLASS_TEXTURE);
+        if (img == null) {
+            return null;
+        }
+        return buildGlassBaseImageFromSource(img, id, w, h,
+                ConfigManager.getGlassOutlineThickness(),
+                ConfigManager.getGlassOutlineColorArgb());
+    }
+
+    static BufferedImage buildGlassBaseImageFromSource(BufferedImage src, String style, int w, int h,
+                                                      int outlineThickness, int argb) {
+        String id = BarrierVisibilityStyles.normalize(style);
+        if (BarrierVisibilityStyles.OUTLINE.equals(id)) {
+            return BarrierVisibilityStyles.generateOutline(w, h, outlineThickness, argb);
+        }
+        if (src == null) {
+            return null;
+        }
+        BufferedImage img = src;
+        if (img.getWidth() != w || img.getHeight() != h) {
+            img = scale(img, w, h);
+        }
+        if (BarrierVisibilityStyles.isFull(id) && (argb & 0x00FFFFFF) != 0x00FFFFFF) {
+            img = hueShiftOpaquePixels(img, argb);
+        }
+        return img;
+    }
+
     /**
      * Recolors opaque texels toward the configured RGB while preserving each pixel's relative
      * brightness so the vanilla X keeps anti-aliasing. Uses the picked saturation and value, not
@@ -410,8 +535,26 @@ public final class BarrierVisibilityAtlasHook {
         return false;
     }
 
+    private static boolean failedGlass(String reason) {
+        String previousError = lastGlassUploadError;
+        lastGlassUploadError = reason;
+        savedGlassStyleApplied = false;
+        if (!reason.equals(previousError)) {
+            log("applyGlassStyleNow failed: " + reason);
+        }
+        return false;
+    }
+
     public static String getLastUploadError() {
         return lastUploadError;
+    }
+
+    public static String getLastGlassUploadError() {
+        return lastGlassUploadError;
+    }
+
+    public static TextureAtlasSprite getGlassSprite() {
+        return glassSprite;
     }
 
     /** Short renderer state for the opt-in Barrier Visibility diagnostic. */

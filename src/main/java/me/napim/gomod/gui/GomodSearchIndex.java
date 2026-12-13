@@ -56,7 +56,7 @@ public final class GomodSearchIndex {
         add("Requeue Settings", "gomod Menu", "auto queue requeue", g -> new AutoQueueGUI(), -1, null);
         add("TAB QoL", "gomod Menu", "tab stats kill counter tabstats", g -> new KillCounterSettingsGUI(), -1, null);
         add("Sidebar tweaks", "gomod Menu", "scoreboard sidebar", g -> new SidebarTweaksGUI(g), -1, null);
-        add("Teammate Tracker", "gomod Menu", "teammate target", g -> new TeammateTrackerGUI(g), -1, null);
+        add("Teammate Settings", "gomod Menu", "teammate tracker target", g -> new TeammateTrackerGUI(g), -1, null);
         add("Leaderboard", "gomod Menu", "gostats blitz overall kills ranked players database",
                 g -> new LeaderboardGUI(g), -1, null);
         add("Miscellaneous", "gomod Menu", "misc", g -> new MiscellaneousGUI(g), -1, null);
@@ -269,7 +269,7 @@ public final class GomodSearchIndex {
     private static void registerTabQol() {
         addSub("Kill counter", "TAB QoL", "tab stats counter", g -> new KillCounterSettingsGUI(),
                 0, KillCounterSettingsGUI.class);
-        addSub("TAB list sort (SOLO only)", "TAB QoL", "tab sort solo list", g -> new KillCounterSettingsGUI(),
+        addSub("TAB list sort (Solo / Teams pregame)", "TAB QoL", "tab sort solo teams pregame list", g -> new KillCounterSettingsGUI(),
                 9, KillCounterSettingsGUI.class);
         addSub("Sort by DIST (TEAMS)", "TAB QoL", "district teams sort dist", g -> new KillCounterSettingsGUI(),
                 11, KillCounterSettingsGUI.class);
@@ -317,20 +317,24 @@ public final class GomodSearchIndex {
     // ── Teammate Tracker ───────────────────────────────────────────────────────
 
     private static void registerTeammateTracker() {
-        addSub("Teammate Tracker HUD", "Teammate Tracker", "toggle enabled", g -> new TeammateTrackerGUI(g),
+        addSub("Teammate Tracker HUD", "Teammate Settings", "toggle enabled", g -> new TeammateTrackerGUI(g),
                 1, TeammateTrackerGUI.class);
-        addSub("Text shadow", "Teammate Tracker", "shadow", g -> new TeammateTrackerGUI(g),
+        addSub("Text shadow", "Teammate Settings", "shadow", g -> new TeammateTrackerGUI(g),
                 10, TeammateTrackerGUI.class);
-        addSub("Show vertical distance", "Teammate Tracker", "vertical distance", g -> new TeammateTrackerGUI(g),
+        addSub("Show vertical distance", "Teammate Settings", "vertical distance", g -> new TeammateTrackerGUI(g),
                 3, TeammateTrackerGUI.class);
-        addSub("Show taunt info", "Teammate Tracker", "taunt", g -> new TeammateTrackerGUI(g),
+        addSub("Show taunt info", "Teammate Settings", "taunt", g -> new TeammateTrackerGUI(g),
                 6, TeammateTrackerGUI.class);
-        addSub("Skin glow", "Teammate Tracker", "glow teammate", g -> new TeammateTrackerGUI(g),
+        addSub("Skin glow", "Teammate Settings", "glow teammate", g -> new TeammateTrackerGUI(g),
                 7, TeammateTrackerGUI.class);
-        addSub("Travel trail", "Teammate Tracker", "trail", g -> new TeammateTrackerGUI(g),
+        addSub("Travel trail", "Teammate Settings", "trail", g -> new TeammateTrackerGUI(g),
                 8, TeammateTrackerGUI.class);
-        addSub("Team invite notifier", "Teammate Tracker", "team request sound pling", g -> new TeammateTrackerGUI(g),
+        addSub("Team invite notifier", "Teammate Settings", "team request sound pling", g -> new TeammateTrackerGUI(g),
                 11, TeammateTrackerGUI.class);
+        addSub("Auto Team Accept", "Teammate Settings", "automatically accept team invites from selected players",
+                g -> new TeammateTrackerGUI(g), 12, TeammateTrackerGUI.class);
+        addSub("Accept from everyone", "Auto Team Accept", "allow unlisted players team requests",
+                g -> new AutoTeamInviteGUI(new TeammateTrackerGUI(g)), 3, AutoTeamInviteGUI.class);
     }
 
     // ── Mob Health ─────────────────────────────────────────────────────────────
@@ -400,7 +404,7 @@ public final class GomodSearchIndex {
                 20, MiscellaneousGUI.class);
         addSub("GUI backdrop & blur", "Miscellaneous", "backdrop blur gui", g -> new MiscellaneousGUI(g),
                 18, MiscellaneousGUI.class);
-        addSub("Barrier visibility", "Miscellaneous", "barrier", g -> new MiscellaneousGUI(g),
+        addSub("Block visibility", "Miscellaneous", "block barrier glass visibility", g -> new MiscellaneousGUI(g),
                 27, MiscellaneousGUI.class);
         if (GomodInternalFeatures.isEnabled()) {
             addSub("DC", "Miscellaneous", "discord mirror dc chat", g -> new MiscellaneousGUI(g),
@@ -442,8 +446,8 @@ public final class GomodSearchIndex {
         addSub("Status changer button", "Pre-game tools",
                 "status changer disc online away busy appear offline hypixel /status slot 5 button",
                 g -> new PregameItemsSettingsGUI(misc(g)), 4, PregameItemsSettingsGUI.class);
-        addSub("Deathmatch timer", "Miscellaneous",
-                "deathmatch timer boss bar ender dragon game end countdown 30s blitz",
+        addSub("Blitz Event Timer", "Miscellaneous",
+                "next event deathmatch timer boss bar ender dragon game end draw countdown blitz star get kits chest refill",
                 g -> new MiscellaneousGUI(g), 45, MiscellaneousGUI.class);
         addSub("Mob Sounds", "Miscellaneous",
                 "witch sounds silent mute mob steps footsteps ocelot spawned blitz",
@@ -470,8 +474,10 @@ public final class GomodSearchIndex {
                 g -> new DenickerSettingsGUI(misc(g)), 1, DenickerSettingsGUI.class);
         addSub("Nick nametag display", "Denicker Tools", "parentheses rank mvp tag",
                 g -> new DenickerSettingsGUI(misc(g)), 2, DenickerSettingsGUI.class);
-        add("Loot Call", "Miscellaneous", "loot call diamond iron gold", g -> new LootCallSettingsGUI(misc(g)), -1, null);
-        add("Ask for Loot", "Miscellaneous", "ask loot", g -> new AskForLootSettingsGUI(misc(g)), -1, null);
+        add("Loot Call", "Teammate Settings", "loot call diamond iron gold",
+                g -> new LootCallSettingsGUI(new TeammateTrackerGUI(g)), -1, null);
+        add("Ask for Loot", "Teammate Settings", "ask loot",
+                g -> new AskForLootSettingsGUI(new TeammateTrackerGUI(g)), -1, null);
         add("Player caller", "Miscellaneous", "caller", g -> new PlayerCallerSettingsGUI(misc(g)), -1, null);
         add("Mob Sounds", "Miscellaneous",
                 "witch sounds silent mute mob steps footsteps ocelot spawned blitz",
@@ -495,7 +501,10 @@ public final class GomodSearchIndex {
             add("DC Mirror settings", "Miscellaneous", "discord mirror",
                     g -> new DcMirrorSettingsGUI(misc(g)), -1, null);
         }
-        add("Barrier visibility settings", "Miscellaneous", "barrier outline", g -> new BarrierVisibilitySettingsGUI(misc(g)), -1, null);
+        add("Block visibility settings", "Miscellaneous", "block barrier glass outline",
+                g -> new BarrierVisibilitySettingsGUI(misc(g)), -1, null);
+        add("Glass visibility settings", "Block visibility settings", "glass outline visibility",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), -1, null);
         add("GUI backdrop settings", "Miscellaneous", "backdrop blur", g -> new GuiBackdropSettingsGUI(misc(g)), -1, null);
         add("Water clarity settings", "Miscellaneous", "", g -> new WaterClaritySettingsGUI(misc(g)), -1, null);
         add("Mount XP overlay settings", "Miscellaneous", "mount xp bar level horse donkey pig riding",
@@ -504,8 +513,8 @@ public final class GomodSearchIndex {
         add("Detailed end-game score", "Miscellaneous",
                 "blitz extended results end game summary positions star deathmatch messages duration map player count",
                 g -> new BlitzEndGameScoreGUI(misc(g)), -1, null);
-        add("Deathmatch Timer", "Miscellaneous",
-                "deathmatch timer boss bar ender dragon game end countdown 30s blitz",
+        add("Blitz Event Timer", "Miscellaneous",
+                "next event deathmatch timer boss bar ender dragon game end draw countdown blitz star get kits chest refill",
                 g -> new DeathmatchTimerSettingsGUI(misc(g)), -1, null);
         add("Main Menu Queue", "Miscellaneous",
                 "main menu queue solo teams buttons title screen quick join hypixel blitz",
@@ -556,6 +565,10 @@ public final class GomodSearchIndex {
                 g -> new VisibleSpectatorsGUI(misc(g)), 6, VisibleSpectatorsGUI.class);
         addSub("Force game chats", "Spectator Settings", "blitz alive spectator chat relay messages",
                 g -> new VisibleSpectatorsGUI(misc(g)), 7, VisibleSpectatorsGUI.class);
+        addSub("Nick privacy", "Spectator Settings", "hypixel nicked spectator relay messages",
+                g -> new VisibleSpectatorsGUI(misc(g)), 8, VisibleSpectatorsGUI.class);
+        addSub("Spectator hotbar", "Spectator Settings", "spectator items controls",
+                g -> new VisibleSpectatorsGUI(misc(g)), 9, VisibleSpectatorsGUI.class);
     }
 
     // ── Nametag Settings ───────────────────────────────────────────────────────
@@ -584,6 +597,10 @@ public final class GomodSearchIndex {
                 g -> new FixesSettingsGUI(misc(g)), 3, FixesSettingsGUI.class);
         addSub("Fix thunder render", "Fixes", "thunder lightning bolt render players visible flash",
                 g -> new FixesSettingsGUI(misc(g)), 4, FixesSettingsGUI.class);
+        addSub("Hide gift messages", "Fixes", "blitz christmas gifts chest common rare epic legendary chat announcements",
+                g -> new FixesSettingsGUI(misc(g)), 11, FixesSettingsGUI.class);
+        addSub("Hide gifts in chests", "Fixes", "blitz christmas gifts chest common rare epic legendary items inventory daily coin limit xp",
+                g -> new FixesSettingsGUI(misc(g)), 12, FixesSettingsGUI.class);
         addSub("Unbothered taunt", "Fixes", "blitz sneak compass left click taunt player",
                 g -> new FixesSettingsGUI(misc(g)), 8, FixesSettingsGUI.class);
         if (me.napim.gomod.features.GomodFixes.isWeaveRuntime()) {
@@ -625,22 +642,22 @@ public final class GomodSearchIndex {
 
     private static void registerLootCall() {
         addSub("Loot Call enabled", "Loot Call", "loot call toggle master",
-                g -> new LootCallSettingsGUI(misc(g)), 1, LootCallSettingsGUI.class);
+                g -> new LootCallSettingsGUI(new TeammateTrackerGUI(g)), 1, LootCallSettingsGUI.class);
         addSub("Loot Call diamond", "Loot Call", "diamond ingot announce",
-                g -> new LootCallSettingsGUI(misc(g)), 3, LootCallSettingsGUI.class);
+                g -> new LootCallSettingsGUI(new TeammateTrackerGUI(g)), 3, LootCallSettingsGUI.class);
         addSub("Loot Call iron", "Loot Call", "iron ingot announce",
-                g -> new LootCallSettingsGUI(misc(g)), 4, LootCallSettingsGUI.class);
+                g -> new LootCallSettingsGUI(new TeammateTrackerGUI(g)), 4, LootCallSettingsGUI.class);
         addSub("Loot Call gold", "Loot Call", "gold ingot announce",
-                g -> new LootCallSettingsGUI(misc(g)), 5, LootCallSettingsGUI.class);
+                g -> new LootCallSettingsGUI(new TeammateTrackerGUI(g)), 5, LootCallSettingsGUI.class);
     }
 
     // ── Sub-settings pages (miscellaneous children) ────────────────────────────
 
     private static void registerSubSettingsPages() {
         addSub("Ask for Loot enabled", "Ask for Loot", "ask loot toggle",
-                g -> new AskForLootSettingsGUI(misc(g)), 1, AskForLootSettingsGUI.class);
+                g -> new AskForLootSettingsGUI(new TeammateTrackerGUI(g)), 1, AskForLootSettingsGUI.class);
         addSub("Ask for Loot key", "Ask for Loot", "ask loot keybind",
-                g -> new AskForLootSettingsGUI(misc(g)), 2, AskForLootSettingsGUI.class);
+                g -> new AskForLootSettingsGUI(new TeammateTrackerGUI(g)), 2, AskForLootSettingsGUI.class);
 
         addSub("Player caller enabled", "Player caller", "caller toggle",
                 g -> new PlayerCallerSettingsGUI(misc(g)), 1, PlayerCallerSettingsGUI.class);
@@ -695,14 +712,22 @@ public final class GomodSearchIndex {
         addSub("GUI backdrop mode", "GUI backdrop settings", "backdrop blur gui background",
                 g -> new GuiBackdropSettingsGUI(misc(g)), 1, GuiBackdropSettingsGUI.class);
 
-        addSub("Barrier visibility enabled", "Barrier visibility settings", "barrier blocks outline show",
+        addSub("Barrier visibility enabled", "Block visibility settings", "barrier blocks outline show",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 1, BarrierVisibilitySettingsGUI.class);
-        addSub("Barrier visibility keybind", "Barrier visibility settings", "barrier key keybind",
+        addSub("Barrier visibility keybind", "Block visibility settings", "barrier key keybind",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 2, BarrierVisibilitySettingsGUI.class);
+        addSub("Glass visibility enabled", "Block visibility settings", "glass blocks outline show",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), 1, BarrierVisibilitySettingsGUI.class);
+        addSub("Glass visibility keybind", "Block visibility settings", "glass key keybind",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), 2, BarrierVisibilitySettingsGUI.class);
 
-        addSub("Deathmatch timer enabled", "Deathmatch Timer", "deathmatch boss bar ender dragon toggle",
+        addSub("Blitz Event Timer enabled", "Blitz Event Timer", "deathmatch boss bar ender dragon toggle",
                 g -> new DeathmatchTimerSettingsGUI(misc(g)), 1, DeathmatchTimerSettingsGUI.class);
-        addSub("Deathmatch timer threshold", "Deathmatch Timer", "show at seconds 30s countdown",
+        addSub("Blitz Event Timer display", "Blitz Event Timer", "game boss bar extra bar native hypixel below",
+                g -> new DeathmatchTimerSettingsGUI(misc(g)), 2, DeathmatchTimerSettingsGUI.class);
+        addSub("Blitz Event Timer event", "Blitz Event Timer", "kits blitz star chest refill deathmatch game end",
+                g -> new DeathmatchTimerSettingsGUI(misc(g)), 3, DeathmatchTimerSettingsGUI.class);
+        addSub("Blitz Event Timer threshold", "Blitz Event Timer", "show at seconds off always countdown",
                 g -> new DeathmatchTimerSettingsGUI(misc(g)), 101, DeathmatchTimerSettingsGUI.class);
 
         addSub("Blocks Finder enabled", "Blocks Finder", "block esp finder toggle",
@@ -824,18 +849,28 @@ public final class GomodSearchIndex {
         addSub("Background blur for Gomod menus", "gomod Menu Settings", "blur overlay",
                 g -> new GomodMenuSettingsGUI(misc(g)), 102, GomodMenuSettingsGUI.class);
 
-        addSub("Barrier visibility style", "Barrier visibility settings", "outline texture texture style",
+        addSub("Barrier visibility style", "Block visibility settings", "outline texture texture style",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 3, BarrierVisibilitySettingsGUI.class);
-        addSub("Barrier visibility hue", "Barrier visibility settings", "color rainbow hue",
+        addSub("Barrier visibility hue", "Block visibility settings", "color rainbow hue",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 4, BarrierVisibilitySettingsGUI.class);
-        addSub("Show barrier at cursor", "Barrier visibility settings", "crosshair cursor target",
+        addSub("Show barrier at cursor", "Block visibility settings", "crosshair cursor target",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 5, BarrierVisibilitySettingsGUI.class);
-        addSub("Barrier visibility range", "Barrier visibility settings", "distance blocks range",
+        addSub("Barrier visibility range", "Block visibility settings", "distance blocks range",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 6, BarrierVisibilitySettingsGUI.class);
-        addSub("Barrier visibility opacity", "Barrier visibility settings", "alpha transparency",
+        addSub("Barrier visibility opacity", "Block visibility settings", "alpha transparency",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 7, BarrierVisibilitySettingsGUI.class);
-        addSub("Show barriers during cages", "Barrier visibility settings", "cage pregame barriers",
+        addSub("Show barriers during cages", "Block visibility settings", "cage pregame barriers",
                 g -> new BarrierVisibilitySettingsGUI(misc(g)), 8, BarrierVisibilitySettingsGUI.class);
+        addSub("Glass visibility style", "Block visibility settings", "glass outline texture style",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), 3, BarrierVisibilitySettingsGUI.class);
+        addSub("Glass visibility hue", "Block visibility settings", "glass color rainbow hue",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), 4, BarrierVisibilitySettingsGUI.class);
+        addSub("Show glass at cursor", "Block visibility settings", "glass crosshair cursor target",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), 5, BarrierVisibilitySettingsGUI.class);
+        addSub("Glass visibility range", "Block visibility settings", "glass distance blocks range",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), 6, BarrierVisibilitySettingsGUI.class);
+        addSub("Glass visibility opacity", "Block visibility settings", "glass alpha transparency",
+                g -> new BarrierVisibilitySettingsGUI(misc(g), true), 7, BarrierVisibilitySettingsGUI.class);
 
         addSub("Blocks Finder fill opacity", "Blocks Finder", "block esp fill alpha transparency",
                 g -> new BlocksFinderGUI(misc(g)), 5, BlocksFinderGUI.class);

@@ -317,18 +317,32 @@ public final class HypixelTabStatsRankCache {
         }
     }
 
+    /** Parses a Hypixel player JSON object into a rank snapshot, or {@code null} if invalid. */
+    public static Snapshot parsePlayerRank(JsonObject playerData) {
+        return playerData == null ? null : parseSnapshot(playerData);
+    }
+
+    private static String safeString(JsonObject obj, String key) {
+        if (obj == null || key == null || !obj.has(key)) {
+            return "";
+        }
+        com.google.gson.JsonElement element = obj.get(key);
+        return element != null && element.isJsonPrimitive() ? element.getAsString() : "";
+    }
+
     private static Snapshot parseSnapshot(JsonObject playerData) {
         try {
-            String fetchedRankPlusColor = playerData.has("rankPlusColor") ? playerData.get("rankPlusColor").getAsString() : "";
-            String fetchedMonthlyRankColor = playerData.has("monthlyRankColor") ? playerData.get("monthlyRankColor").getAsString() : "";
+            String fetchedRankPlusColor = safeString(playerData, "rankPlusColor");
+            String fetchedMonthlyRankColor = safeString(playerData, "monthlyRankColor");
+            String exactRank = safeString(playerData, "rank");
+            String prefix = safeString(playerData, "prefix");
 
             // A STAFF role overrides any legacy prefix or MVP++ purchase data.
-            if (playerData.has("rank") && "STAFF".equals(playerData.get("rank").getAsString())) {
+            if ("STAFF".equals(exactRank)) {
                 return new Snapshot("STAFF", "", "");
             }
 
-            if (playerData.has("prefix")) {
-                String prefix = playerData.get("prefix").getAsString();
+            if (!prefix.isEmpty()) {
                 if (prefix.contains("MOJANG")) {
                     return new Snapshot("MOJANG", "", "");
                 }
@@ -341,15 +355,17 @@ public final class HypixelTabStatsRankCache {
                 if (prefix.contains("OWNER")) {
                     return new Snapshot("OWNER", "", "");
                 }
+                if (prefix.contains("PIG")) {
+                    return new Snapshot("PIG+++", "", "");
+                }
             }
 
-            if (playerData.has("rank")) {
-                String exactRank = playerData.get("rank").getAsString();
+            if (!exactRank.isEmpty()) {
                 if ("YOUTUBER".equals(exactRank)) {
                     return new Snapshot("YOUTUBER", "", "");
                 }
                 if ("ADMIN".equals(exactRank)) {
-                    if (playerData.has("prefix") && playerData.get("prefix").getAsString().contains("OWNER")) {
+                    if (prefix.contains("OWNER")) {
                         return new Snapshot("OWNER", "", "");
                     }
                     return new Snapshot("ADMIN", "", "");
@@ -362,18 +378,14 @@ public final class HypixelTabStatsRankCache {
                 }
             }
 
-            if (playerData.has("monthlyPackageRank")) {
-                String monthlyRank = playerData.get("monthlyPackageRank").getAsString();
-                if ("SUPERSTAR".equals(monthlyRank)) {
-                    return new Snapshot("MVP++", fetchedRankPlusColor, fetchedMonthlyRankColor);
-                }
+            String monthlyRank = safeString(playerData, "monthlyPackageRank");
+            if ("SUPERSTAR".equals(monthlyRank)) {
+                return new Snapshot("MVP++", fetchedRankPlusColor, fetchedMonthlyRankColor);
             }
 
-            String packageRank = "";
-            if (playerData.has("newPackageRank")) {
-                packageRank = playerData.get("newPackageRank").getAsString();
-            } else if (playerData.has("packageRank")) {
-                packageRank = playerData.get("packageRank").getAsString();
+            String packageRank = safeString(playerData, "newPackageRank");
+            if (packageRank.isEmpty()) {
+                packageRank = safeString(playerData, "packageRank");
             }
 
             switch (packageRank) {

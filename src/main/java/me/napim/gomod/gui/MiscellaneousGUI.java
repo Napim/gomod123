@@ -2,7 +2,6 @@ package me.napim.gomod.gui;
 
 import me.napim.gomod.GomodInternalFeatures;
 import me.napim.gomod.features.GomodFixes;
-import me.napim.gomod.features.AskForLoot;
 import me.napim.gomod.features.BlocksFinder;
 import me.napim.gomod.features.ConfigManager;
 import me.napim.gomod.features.GomodBlockOverlay;
@@ -11,7 +10,6 @@ import me.napim.gomod.features.DcMirrorBridge;
 import me.napim.gomod.features.GomodMenuSettings;
 import me.napim.gomod.features.LightningSettings;
 import me.napim.gomod.features.LobbyPingDisplay;
-import me.napim.gomod.features.LootCall;
 import me.napim.gomod.features.MountHeadDim;
 import me.napim.gomod.features.MountXpOverlay;
 import me.napim.gomod.features.HorseDonkeyTracker;
@@ -49,9 +47,7 @@ public class MiscellaneousGUI extends GuiScreen {
 
     private GuiButton bestArmorButton;
     private GuiButton visibleSpecsButton;
-    private GuiButton lootCallButton;
     private GuiButton nametagsSettingsButton;
-    private GuiButton askForLootButton;
     private GuiButton playerCallerButton;
     private GuiButton starTextButton;
     private GuiButton heldItemInfoButton;
@@ -160,8 +156,6 @@ public class MiscellaneousGUI extends GuiScreen {
         barrierVisibilityEntryButton = new GuiButton(27, 0, 0, colW, BUTTON_HEIGHT, getBarrierVisibilityEntryText());
         witchSoundsButton = new GuiButton(10, 0, 0, colW, BUTTON_HEIGHT, getWitchSoundsText());
         lightningNerfButton = new GuiButton(29, 0, 0, colW, BUTTON_HEIGHT, getLightningNerfText());
-        lootCallButton = new GuiButton(3, 0, 0, colW, BUTTON_HEIGHT, getLootCallText());
-        askForLootButton = new GuiButton(5, 0, 0, colW, BUTTON_HEIGHT, getAskForLootText());
         playerCallerButton = new GuiButton(6, 0, 0, colW, BUTTON_HEIGHT, getPlayerCallerText());
         horseDonkeyButton = new GuiButton(15, 0, 0, colW, BUTTON_HEIGHT, getHorseDonkeyText());
         mountXpOverlayButton = new GuiButton(36, 0, 0, colW, BUTTON_HEIGHT, getMountXpOverlayText());
@@ -220,10 +214,7 @@ public class MiscellaneousGUI extends GuiScreen {
         gridButtons.add(selfOpacityButton);
         gridButtons.add(waterClarityButton);
         gridButtons.add(guiBackdropSettingsButton);
-        gridButtons.add(barrierVisibilityEntryButton);
         gridButtons.add(blockOverlayButton);
-        gridButtons.add(lootCallButton);
-        gridButtons.add(askForLootButton);
         gridButtons.add(playerCallerButton);
         gridButtons.add(horseDonkeyButton);
         gridButtons.add(mountXpOverlayButton);
@@ -234,6 +225,7 @@ public class MiscellaneousGUI extends GuiScreen {
         gridButtons.add(tntPlacementPreviewButton);
 
         // Gold settings/browser rows without an ON/OFF state.
+        gridButtons.add(barrierVisibilityEntryButton);
         gridButtons.add(blitzPregamePlayerToggleButton);
         gridButtons.add(denickerButton);
         gridButtons.add(lightningNerfButton);
@@ -372,12 +364,6 @@ public class MiscellaneousGUI extends GuiScreen {
                 break;
             case 2:
                 this.mc.displayGuiScreen(new VisibleSpectatorsGUI(this));
-                break;
-            case 3:
-                this.mc.displayGuiScreen(new LootCallSettingsGUI(this));
-                break;
-            case 5:
-                this.mc.displayGuiScreen(new AskForLootSettingsGUI(this));
                 break;
             case 7:
                 ConfigManager.setStarTextEnabled(!ConfigManager.isStarTextEnabled());
@@ -549,9 +535,7 @@ public class MiscellaneousGUI extends GuiScreen {
     }
 
     private String getBarrierVisibilityEntryText() {
-        return EnumChatFormatting.GOLD + "Barrier visibility: "
-                + (ConfigManager.isBarrierVisibilityEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
+        return EnumChatFormatting.GOLD + "Block visibility";
     }
 
     private String getDcMirrorChatText() {
@@ -588,17 +572,6 @@ public class MiscellaneousGUI extends GuiScreen {
     void refreshVisibleSpecsButtonLabel() {
         if (visibleSpecsButton != null) {
             visibleSpecsButton.displayString = getVisibleSpecsText();
-        }
-    }
-
-    private String getLootCallText() {
-        return EnumChatFormatting.GOLD + "Loot Call: "
-                + (LootCall.isEnabled() ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    public void refreshLootCallButtonLabel() {
-        if (lootCallButton != null) {
-            lootCallButton.displayString = getLootCallText();
         }
     }
 
@@ -655,7 +628,7 @@ public class MiscellaneousGUI extends GuiScreen {
     }
 
     private String getDeathmatchTimerText() {
-        return EnumChatFormatting.GOLD + "Deathmatch timer: "
+        return EnumChatFormatting.GOLD + "Blitz Event Timer: "
                 + (ConfigManager.isDeathmatchTimerBossBarEnabled() ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
     }
 
@@ -679,11 +652,6 @@ public class MiscellaneousGUI extends GuiScreen {
         if (fixesButton != null) {
             fixesButton.displayString = getFixesText();
         }
-    }
-
-    private String getAskForLootText() {
-        return EnumChatFormatting.GOLD + "Ask for Loot: " + (AskForLoot.isEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
     }
 
     private String getPlayerCallerText() {
@@ -716,13 +684,6 @@ public class MiscellaneousGUI extends GuiScreen {
         }
     }
 
-
-    /** Called when returning from {@link AskForLootSettingsGUI} so the row label stays in sync. */
-    void refreshAskForLootButtonLabel() {
-        if (askForLootButton != null) {
-            askForLootButton.displayString = getAskForLootText();
-        }
-    }
 
     void refreshPlayerCallerButtonLabel() {
         if (playerCallerButton != null) {
@@ -876,12 +837,6 @@ public class MiscellaneousGUI extends GuiScreen {
                     EnumChatFormatting.GRAY + "Spectator opacity & nametag settings");
             return;
         }
-        if (isMouseOver(lootCallButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Loot Call",
-                    EnumChatFormatting.GRAY + "Automatically announces specific loots to your teammate when you pick them up");
-            return;
-        }
         if (isMouseOver(nametagsSettingsButton, mouseX, mouseY)) {
             drawTooltip(mouseX, mouseY,
                     EnumChatFormatting.AQUA + "Nametag Settings",
@@ -900,12 +855,6 @@ public class MiscellaneousGUI extends GuiScreen {
                     EnumChatFormatting.AQUA + "Lunar FullAccess",
                     EnumChatFormatting.GRAY + "Configure Lunar cosmetics, emotes,",
                     EnumChatFormatting.GRAY + "peer sharing and connection settings.");
-            return;
-        }
-        if (isMouseOver(askForLootButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Ask for Loot",
-                    EnumChatFormatting.GRAY + "Instantly ask for required loot you need in teams");
             return;
         }
         if (isMouseOver(playerCallerButton, mouseX, mouseY)) {
@@ -928,10 +877,9 @@ public class MiscellaneousGUI extends GuiScreen {
         }
         if (isMouseOver(deathmatchTimerButton, mouseX, mouseY)) {
             drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Deathmatch Timer",
-                    EnumChatFormatting.GRAY + "Shows Blitz Deathmatch Game End on the Ender Dragon boss bar",
-                    EnumChatFormatting.GRAY + "when remaining time reaches "
-                            + ConfigManager.getDeathmatchTimerBossBarThresholdSeconds() + "s");
+                    EnumChatFormatting.AQUA + "Blitz Event Timer",
+                    EnumChatFormatting.GRAY + "Boss bar for kits, Blitz Star, refill, deathmatch and game end",
+                    EnumChatFormatting.GRAY + "Choose when each event appears");
             return;
         }
         if (isMouseOver(blitzPregamePlayerToggleButton, mouseX, mouseY)) {
@@ -1072,8 +1020,8 @@ public class MiscellaneousGUI extends GuiScreen {
         }
         if (isMouseOver(barrierVisibilityEntryButton, mouseX, mouseY)) {
             drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Barrier visibility",
-                    EnumChatFormatting.GRAY + "Modify barrier visibility settings");
+                    EnumChatFormatting.AQUA + "Block visibility",
+                    EnumChatFormatting.GRAY + "Modify barrier and glass visibility settings");
             return;
         }
         if (isMouseOver(blocksFinderButton, mouseX, mouseY)) {

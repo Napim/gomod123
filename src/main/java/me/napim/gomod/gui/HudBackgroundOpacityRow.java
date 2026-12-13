@@ -86,14 +86,19 @@ public final class HudBackgroundOpacityRow {
     }
 
     public void drawSlider(FontRenderer fr, String label) {
+        drawSlider(fr, label, 1.0F);
+    }
+
+    void drawSlider(FontRenderer fr, String label, float opacity) {
         int alpha = getOpacity.getAsInt();
         float normalized = alpha / 255.0f;
         int sx = sliderX();
         int sw = sliderWidth();
         if (sliderStyle == HudSliderStyle.VANILLA_KNOB) {
-            HudSliderStyle.VANILLA_KNOB.draw(fr, sx, rowY, sw, height, normalized, fillArgb(), label);
+            HudSliderStyle.drawVanillaKnob(fr, sx, rowY, sw, height, normalized, label, opacity);
         } else {
-            HudOpacitySliderBoxInsets.drawValueBar(fr, insetModule, sx, rowY, sw, height, alpha, fillArgb(), label);
+            HudOpacitySliderBoxInsets.draw(fr, insetModule, sx, rowY, sw, height, normalized, fillArgb(), label,
+                    opacity);
         }
     }
 
@@ -102,17 +107,37 @@ public final class HudBackgroundOpacityRow {
      * back bar is not covered when the opacity row sits near it.
      */
     public void drawPickerButton(Minecraft mc, int mouseX, int mouseY) {
+        drawPickerButton(mc, mouseX, mouseY, 1.0F);
+    }
+
+    void drawPickerButton(Minecraft mc, int mouseX, int mouseY, float opacity) {
         picker.setPosition(rowX, rowY);
-        picker.drawButton(mc, mouseX, mouseY);
+        picker.drawButton(mc, mouseX, mouseY, opacity);
     }
 
     /** Expanded panel (and swatch redraw when open) — call after buttons; redraw back bar on top afterward. */
     public void drawPickerOverlay(Minecraft mc, int mouseX, int mouseY, float partialTicks) {
+        drawPickerOverlay(mc, mouseX, mouseY, partialTicks, 1.0F);
+    }
+
+    void drawPickerOverlay(Minecraft mc, int mouseX, int mouseY, float partialTicks, float opacity) {
         picker.setPosition(rowX, rowY);
         picker.drawExpanded(mc, mouseX, mouseY, partialTicks);
         if (picker.isOpenOrAnimating()) {
-            picker.drawButton(mc, mouseX, mouseY);
+            picker.drawButton(mc, mouseX, mouseY, opacity);
         }
+    }
+
+    void closePicker() {
+        picker.collapse();
+    }
+
+    void setPickerViewport(int top, int right, int bottom) {
+        picker.setPopupViewport(top, right, bottom);
+    }
+
+    boolean isPointerOverOpenPicker(int mouseX, int mouseY) {
+        return picker.isPointerOverOpenPanel(mouseX, mouseY);
     }
 
     /** @deprecated Prefer {@link #drawPickerButton} + {@link #drawPickerOverlay} with back bar redrawn last. */

@@ -10,20 +10,28 @@ import net.minecraft.init.Items;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.ResourceLocation;
+import me.napim.gomod.features.AskForLoot;
 import me.napim.gomod.features.ConfigManager;
+import me.napim.gomod.features.LootCall;
 import me.napim.gomod.features.PlayerTarget;
+import me.napim.gomod.util.HudGlState;
 import org.lwjgl.input.Keyboard;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class TeammateTrackerGUI extends GuiScreen {
     private static final int BUTTON_HEIGHT = 20;
-    private static final int SPACING = 25;
+    private static final int SPACING = 23;
     private static final int BUTTON_WIDTH = 120;
-    private static final int POS_FIELD_TOTAL_W = 120;
-    private static final int POS_FIELD_GAP = 4;
-    private static final int POS_FIELD_BOX_W = (POS_FIELD_TOTAL_W - POS_FIELD_GAP) / 2;
+    private static final int SECTION_HEADER = 17;
+    private static final int SECTION_GAP = 8;
+    private static final int HUD_DISPLAY = 0;
+    private static final int HUD_LAYOUT = HUD_DISPLAY + SECTION_HEADER + 4 * SPACING + SECTION_GAP;
+    private static final int TEAMMATE_MARKERS = HUD_LAYOUT + SECTION_HEADER + 4 * SPACING + SECTION_GAP;
+    private static final int INVITES_AND_LOOT = TEAMMATE_MARKERS + SECTION_HEADER + 2 * SPACING + SECTION_GAP;
+    private static final int CONTENT_HEIGHT = INVITES_AND_LOOT + SECTION_HEADER + 4 * SPACING;
     private static final int SLIDER_W = 120;
     private static final int SLIDER_H = 20;
     private static final HudSliderStyle SCALE_SLIDER_STYLE = HudSliderStyle.VANILLA_KNOB;
@@ -31,7 +39,7 @@ public class TeammateTrackerGUI extends GuiScreen {
     private int layoutLabelX;
     private int layoutRightColX;
     private int layoutRowStartY;
-    private GuiScreen parent;
+    private final GuiScreen parent;
     
     // Buttons
     private GuiButton toggleButton;
@@ -41,6 +49,9 @@ public class TeammateTrackerGUI extends GuiScreen {
     private GuiButton teammateTrailButton;
     private GuiButton textShadowButton;
     private GuiButton teamInviteNotifierButton;
+    private GuiButton autoTeamInviteButton;
+    private GuiButton askForLootButton;
+    private GuiButton lootCallButton;
     private GuiButton editPositionHudButton;
     private GuiButton resetPositionButton;
     private GuiButton backButton;
@@ -53,7 +64,6 @@ public class TeammateTrackerGUI extends GuiScreen {
     private int opacitySliderX, opacitySliderY;
     private int opacity = 120;
     private HudBackgroundOpacityRow bgOpacityRow;
-    private boolean isDraggingOpacity = false;
     
     // Scale slider
     private int scaleSliderX, scaleSliderY;
@@ -70,54 +80,39 @@ public class TeammateTrackerGUI extends GuiScreen {
         this.parent = parent;
     }
 
-    /**
-     * Same horizontal rhythm as {@link InventoryHUDGUI}: labels left of center, controls right of center,
-     * so long label strings do not collide with buttons.
-     */
     private void computeLayout() {
-        layoutLabelX = width / 2 - 200;
-        layoutRightColX = width / 2 + 80;
-        layoutRowStartY = Math.max(90, height / 2 - 140);
+        int contentWidth = Math.min(400, width - 32);
+        layoutLabelX = (width - contentWidth) / 2;
+        layoutRightColX = layoutLabelX + contentWidth - BUTTON_WIDTH;
+        layoutRowStartY = 62;
+        scroll.updateBounds(layoutRowStartY, layoutRowStartY + CONTENT_HEIGHT, layoutRowStartY,
+                GuiHeader.contentBottomAboveBackBar(height, BUTTON_HEIGHT, 10));
     }
 
-    /** Bottom of scrollable content before scroll offset (see {@link GuiSmoothScroll#updateBounds}). */
-    private int unscrolledContentBottom() {
-        int posX = layoutRowStartY + SPACING * 7 + 20;
-        int posBtnRow = posX + SPACING;
-        int scaleY = posBtnRow + SPACING + 20;
-        int opacityY = scaleY + SPACING;
-        return opacityY + SLIDER_H + 20;
+    private int rowY(int section, int row) {
+        return layoutRowStartY + section + SECTION_HEADER + row * SPACING - scroll.getOffset();
     }
 
-    /** Aligns buttons/sliders/inputs with {@link #computeLayout}; call every frame so resizing matches labels. */
     private void syncWidgetPositions() {
-        computeLayout();
         int rx = layoutRightColX;
-        int rowStartY = layoutRowStartY - scroll.getOffset();
-        if (toggleButton == null || editPositionHudButton == null) {
-            return;
-        }
-        toggleButton.xPosition = rx;
-        toggleButton.yPosition = rowStartY;
-        verticalDistanceButton.xPosition = rx;
-        verticalDistanceButton.yPosition = rowStartY + SPACING * 2;
-        tauntInfoButton.xPosition = rx;
-        tauntInfoButton.yPosition = rowStartY + SPACING * 3;
-        glowTeammateButton.xPosition = rx;
-        glowTeammateButton.yPosition = rowStartY + SPACING * 4;
-        teammateTrailButton.xPosition = rx;
-        teammateTrailButton.yPosition = rowStartY + SPACING * 5;
-        textShadowButton.xPosition = rx;
-        textShadowButton.yPosition = rowStartY + SPACING;
-        teamInviteNotifierButton.xPosition = rx;
-        teamInviteNotifierButton.yPosition = rowStartY + SPACING * 6;
+        updateHudControlAvailability();
+        positionButton(toggleButton, HUD_DISPLAY, 0);
+        positionButton(textShadowButton, HUD_DISPLAY, 1);
+        positionButton(verticalDistanceButton, HUD_DISPLAY, 2);
+        positionButton(tauntInfoButton, HUD_DISPLAY, 3);
+        positionButton(glowTeammateButton, TEAMMATE_MARKERS, 0);
+        positionButton(teammateTrailButton, TEAMMATE_MARKERS, 1);
+        positionButton(teamInviteNotifierButton, INVITES_AND_LOOT, 0);
+        positionButton(autoTeamInviteButton, INVITES_AND_LOOT, 1);
+        positionButton(askForLootButton, INVITES_AND_LOOT, 2);
+        positionButton(lootCallButton, INVITES_AND_LOOT, 3);
 
         posXInputX = rx;
-        posXInputY = rowStartY + SPACING * 7 + 20;
+        posXInputY = rowY(HUD_LAYOUT, 0);
         positionFields.syncLayout(posXInputX, posXInputY);
 
         int halfW = (BUTTON_WIDTH - GuiHeader.HUD_POSITION_BUTTON_PAIR_GAP_PX) / 2;
-        int posBtnRowY = posXInputY + SPACING;
+        int posBtnRowY = rowY(HUD_LAYOUT, 1);
         editPositionHudButton.xPosition = rx;
         editPositionHudButton.yPosition = posBtnRowY;
         editPositionHudButton.width = halfW;
@@ -126,12 +121,19 @@ public class TeammateTrackerGUI extends GuiScreen {
         resetPositionButton.width = halfW;
 
         scaleSliderX = rx;
-        scaleSliderY = posBtnRowY + SPACING + 20;
+        scaleSliderY = rowY(HUD_LAYOUT, 2);
         opacitySliderX = rx;
-        opacitySliderY = scaleSliderY + SPACING;
+        opacitySliderY = rowY(HUD_LAYOUT, 3);
+        bgOpacityRow.setBounds(opacitySliderX, opacitySliderY, SLIDER_W, SLIDER_H);
+        bgOpacityRow.setPickerViewport(scroll.getVisibleTop(), width, scroll.getVisibleBottom());
 
         backButton.xPosition = width / 2 - 100;
         backButton.yPosition = GuiHeader.backButtonY(height, BUTTON_HEIGHT);
+    }
+
+    private void positionButton(GuiButton button, int section, int row) {
+        button.xPosition = layoutRightColX;
+        button.yPosition = rowY(section, row);
     }
 
     @Override
@@ -143,33 +145,36 @@ public class TeammateTrackerGUI extends GuiScreen {
         
         computeLayout();
 
-        // Toggle button (positions finalized in syncWidgetPositions)
-        toggleButton = new GuiButton(1, layoutRightColX, layoutRowStartY, BUTTON_WIDTH, BUTTON_HEIGHT,
+        // Positions are set by syncWidgetPositions.
+        toggleButton = new GuiButton(1, 0, 0, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getToggleButtonText());
         
-        verticalDistanceButton = new GuiButton(3, layoutRightColX, layoutRowStartY + SPACING * 2, BUTTON_WIDTH, BUTTON_HEIGHT,
+        verticalDistanceButton = new GuiButton(3, 0, 0, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getVerticalDistanceButtonText());
         
-        tauntInfoButton = new GuiButton(6, layoutRightColX, layoutRowStartY + SPACING * 3, BUTTON_WIDTH, BUTTON_HEIGHT,
+        tauntInfoButton = new GuiButton(6, 0, 0, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getTauntInfoButtonText());
 
-        glowTeammateButton = new GuiButton(7, layoutRightColX, layoutRowStartY + SPACING * 4, BUTTON_WIDTH, BUTTON_HEIGHT,
+        glowTeammateButton = new GuiButton(7, 0, 0, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getGlowTeammateButtonText());
 
-        teammateTrailButton = new GuiButton(8, layoutRightColX, layoutRowStartY + SPACING * 5, BUTTON_WIDTH, BUTTON_HEIGHT,
+        teammateTrailButton = new GuiButton(8, 0, 0, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getTeammateTrailButtonText());
 
-        textShadowButton = new GuiButton(10, layoutRightColX, layoutRowStartY + SPACING, BUTTON_WIDTH, BUTTON_HEIGHT,
+        textShadowButton = new GuiButton(10, 0, 0, BUTTON_WIDTH, BUTTON_HEIGHT,
                 getTextShadowButtonText());
 
-        teamInviteNotifierButton = new GuiButton(11, layoutRightColX, layoutRowStartY + SPACING * 6,
+        teamInviteNotifierButton = new GuiButton(11, 0, 0,
                 BUTTON_WIDTH, BUTTON_HEIGHT, getTeamInviteNotifierButtonText());
+        autoTeamInviteButton = new GuiButton(12, 0, 0,
+                BUTTON_WIDTH, BUTTON_HEIGHT, configureLabel(ConfigManager.isAutoTeamInviteEnabled()));
+        askForLootButton = new GuiButton(13, 0, 0,
+                BUTTON_WIDTH, BUTTON_HEIGHT, configureLabel(AskForLoot.isEnabled()));
+        lootCallButton = new GuiButton(14, 0, 0,
+                BUTTON_WIDTH, BUTTON_HEIGHT, configureLabel(LootCall.isEnabled()));
 
-        int halfW = (BUTTON_WIDTH - GuiHeader.HUD_POSITION_BUTTON_PAIR_GAP_PX) / 2;
-        int posXInit = layoutRowStartY + SPACING * 7 + 20;
-        int posRowY = posXInit + SPACING;
-        editPositionHudButton = new GuiButton(9, layoutRightColX, posRowY, halfW, BUTTON_HEIGHT, GuiHeader.HUD_EDITOR_EDIT_BUTTON);
-        resetPositionButton = new GuiButton(5, layoutRightColX + halfW + GuiHeader.HUD_POSITION_BUTTON_PAIR_GAP_PX, posRowY, halfW,
+        editPositionHudButton = new GuiButton(9, 0, 0, 0, BUTTON_HEIGHT, GuiHeader.HUD_EDITOR_EDIT_BUTTON);
+        resetPositionButton = new GuiButton(5, 0, 0, 0,
                 BUTTON_HEIGHT, GuiHeader.HUD_EDITOR_RESET_BUTTON);
 
         backButton = new GuiButton(0, width / 2 - 100, GuiHeader.backButtonY(height, BUTTON_HEIGHT), 200, BUTTON_HEIGHT,
@@ -185,16 +190,33 @@ public class TeammateTrackerGUI extends GuiScreen {
         this.buttonList.add(teammateTrailButton);
         this.buttonList.add(textShadowButton);
         this.buttonList.add(teamInviteNotifierButton);
+        this.buttonList.add(autoTeamInviteButton);
+        this.buttonList.add(askForLootButton);
+        this.buttonList.add(lootCallButton);
+        bgOpacityRow = new HudBackgroundOpacityRow(PlayerTarget::getBackgroundOpacity,
+                PlayerTarget::setBackgroundOpacity, PlayerTarget::getBackgroundColor,
+                PlayerTarget::setBackgroundColor);
+        bgOpacityRow.syncPickerFromConfig();
         syncWidgetPositions();
+        revealSearchResult();
         positionFields.init(fontRendererObj, PlayerTarget.getCustomX(), PlayerTarget.getCustomY(),
                 posXInputX, posXInputY);
         Keyboard.enableRepeatEvents(true);
         registerEnabledOverlays();
-        bgOpacityRow = new HudBackgroundOpacityRow(PlayerTarget::getBackgroundOpacity,
-                PlayerTarget::setBackgroundOpacity, PlayerTarget::getBackgroundColor,
-                PlayerTarget::setBackgroundColor);
-        bgOpacityRow.setInsetModule(HudOpacitySliderBoxInsets.Module.DEFAULT);
-        bgOpacityRow.syncPickerFromConfig();
+    }
+
+    private void revealSearchResult() {
+        if (!GomodSearchHighlight.matchesGui(TeammateTrackerGUI.class)) {
+            return;
+        }
+        for (GuiButton button : buttonList) {
+            if (button.id == GomodSearchHighlight.getButtonId() && button != backButton) {
+                int middle = (scroll.getVisibleTop() + scroll.getVisibleBottom()) / 2;
+                scroll.setOffsetClamped(scroll.getOffset() + button.yPosition + button.height / 2 - middle);
+                syncWidgetPositions();
+                return;
+            }
+        }
     }
 
     private void registerEnabledOverlays() {
@@ -236,77 +258,132 @@ public class TeammateTrackerGUI extends GuiScreen {
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         drawDefaultBackground();
         GuiHeader.drawTopLeft(this);
-        scroll.tick();
         computeLayout();
-        scroll.updateBounds(layoutRowStartY, unscrolledContentBottom(), layoutRowStartY,
-                GuiHeader.contentBottomAboveBackBar(height, BUTTON_HEIGHT, 10));
+        scroll.tick();
         syncWidgetPositions();
-        
-        // Draw title
-        String title = EnumChatFormatting.GREEN + "" + EnumChatFormatting.BOLD + "Teammate Tracker Settings";
-        GuiHeader.drawTitleCenteredWithShadow(fontRendererObj, title, width, GuiHeader.STANDARD_TITLE_Y, 0xFFFFFF);
-        
-        int labelX = layoutLabelX;
-        int scrollOff = scroll.getOffset();
-        int rowStartY = layoutRowStartY - scrollOff;
-        
-        int fadeTop = scroll.getVisibleTop();
-        int fadeBottom = scroll.getVisibleBottom();
-        int fadeMax = scroll.getMaxScroll();
-        GuiScrollFade.drawLabel(fontRendererObj, "Teammate Tracker HUD", labelX, rowStartY, 6, BUTTON_HEIGHT,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawLabel(fontRendererObj, "Show vertical distance", labelX, rowStartY + SPACING * 2, 6,
-                BUTTON_HEIGHT, fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawLabel(fontRendererObj, "Show taunt info", labelX, rowStartY + SPACING * 3, 6, BUTTON_HEIGHT,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawLabel(fontRendererObj, "Skin glow", labelX, rowStartY + SPACING * 4, 6, BUTTON_HEIGHT,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawLabel(fontRendererObj, "Travel trail", labelX, rowStartY + SPACING * 5, 6, BUTTON_HEIGHT,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawLabel(fontRendererObj, "Text shadow", labelX, rowStartY + SPACING, 6, BUTTON_HEIGHT,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawLabel(fontRendererObj, "Team invite notifier", labelX, rowStartY + SPACING * 6, 6,
-                BUTTON_HEIGHT, fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawStringAt(fontRendererObj, "Position X,Y:", labelX, posXInputY + 4, 0xFFFFFF,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawLabel(fontRendererObj, "Edit Position:", labelX, posXInputY + SPACING, 6, BUTTON_HEIGHT,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawStringAt(fontRendererObj, "Scale", labelX, scaleSliderY + 4, 0xFFFFFF,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        GuiScrollFade.drawStringAt(fontRendererObj, "Background Opacity", labelX, opacitySliderY + 4, 0xFFFFFF,
-                fadeTop, fadeBottom, scrollOff, fadeMax);
-        
-        positionFields.setScrollOffset(scrollOff);
-        positionFields.draw();
-
-        drawScaleSlider(scaleSliderX, scaleSliderY, "Scale: " + String.format("%.1f", scale));
-
         opacity = PlayerTarget.getBackgroundOpacity();
-        if (bgOpacityRow != null) {
-            bgOpacityRow.setBounds(opacitySliderX, opacitySliderY, SLIDER_W, SLIDER_H);
-            bgOpacityRow.drawSlider(fontRendererObj, "Opacity: " + opacity);
-        }
-        
-        // Draw preview example
         drawPreviewExample(mouseX, mouseY);
+        String title = EnumChatFormatting.GREEN + "" + EnumChatFormatting.BOLD + "Teammate Settings";
+        GuiHeader.drawTitleCenteredWithShadow(fontRendererObj, title, width, GuiHeader.STANDARD_TITLE_Y, 0xFFFFFF);
 
+        float opacityRowFade = rowFade(opacitySliderY);
+        SocialDraw.enableScissor(0, scroll.getVisibleTop(), width, scroll.getVisibleBottom());
+        try {
+            drawSettingsLabels();
+            float positionFade = rowFade(posXInputY);
+            if (positionFade >= 0.02F) {
+                positionFields.draw(positionFade);
+            } else {
+                positionFields.commitAndUnfocus();
+            }
+            float scaleFade = rowFade(scaleSliderY);
+            if (scaleFade >= 0.02F) {
+                HudSliderStyle.drawVanillaKnob(fontRendererObj, scaleSliderX, scaleSliderY, SLIDER_W, SLIDER_H,
+                        scaleNormalized(), String.format("Scale: %.1f", scale), scaleFade);
+            }
+            if (opacityRowFade >= 0.02F) {
+                bgOpacityRow.drawSlider(fontRendererObj, "Opacity: " + opacity, opacityRowFade);
+                bgOpacityRow.drawPickerButton(mc, mouseX, mouseY, opacityRowFade);
+            } else {
+                bgOpacityRow.closePicker();
+            }
+            scroll.drawFadedButtonsExcluding(mc, fontRendererObj, buttonList, mouseX, mouseY, 0);
+            enabledOverlays.drawAllFaded(scroll.getVisibleTop(), scroll.getVisibleBottom(),
+                    scroll.getOffset(), scroll.getMaxScroll());
+            GomodSearchHighlight.draw(buttonList, TeammateTrackerGUI.class);
+            if (opacityRowFade >= 0.02F) {
+                bgOpacityRow.drawPickerOverlay(mc, mouseX, mouseY, partialTicks, opacityRowFade);
+            }
+        } finally {
+            SocialDraw.disableScissor();
+        }
         scroll.drawScrollbar(width, mouseY);
-
-        if (bgOpacityRow != null) {
-            bgOpacityRow.drawPickerButton(mc, mouseX, mouseY);
-        }
-        scroll.drawFadedButtonsExcluding(mc, fontRendererObj, buttonList, mouseX, mouseY, 99);
-        enabledOverlays.drawAllFaded(fadeTop, fadeBottom, scrollOff, fadeMax);
-        GomodSearchHighlight.draw(buttonList, TeammateTrackerGUI.class);
-        if (bgOpacityRow != null) {
-            bgOpacityRow.drawPickerOverlay(mc, mouseX, mouseY, partialTicks);
-        }
         if (backButton != null && backButton.visible) {
             backButton.drawButton(mc, mouseX, mouseY);
         }
-        if (previewTooltipStack != null) {
+        if (!bgOpacityRow.isPointerOverOpenPicker(mouseX, mouseY)
+                && (isHoveringDisabledHudControl(textShadowButton, mouseX, mouseY)
+                || isHoveringDisabledHudControl(verticalDistanceButton, mouseX, mouseY)
+                || isHoveringDisabledHudControl(tauntInfoButton, mouseX, mouseY))) {
+            HudGlState.restoreForOverlayText();
+            try {
+                drawHoveringText(Collections.singletonList("Enable Teammate Tracker HUD to use this setting."),
+                        mouseX, mouseY);
+            } finally {
+                RenderHelper.disableStandardItemLighting();
+                HudGlState.restoreForOverlayText();
+            }
+        } else if (previewTooltipStack != null) {
             renderItemTooltip(mc, previewTooltipStack, previewTooltipMouseX, previewTooltipMouseY);
         }
+    }
+
+    private void drawSettingsLabels() {
+        drawSection("HUD display", HUD_DISPLAY);
+        drawLabel("Teammate Tracker HUD", toggleButton.yPosition);
+        drawLabel("Text shadow", textShadowButton.yPosition);
+        drawLabel("Show vertical distance", verticalDistanceButton.yPosition);
+        drawLabel("Show taunt info", tauntInfoButton.yPosition);
+
+        drawSection("HUD layout", HUD_LAYOUT);
+        drawLabel("Position (X, Y)", posXInputY);
+        drawLabel("Edit position", editPositionHudButton.yPosition);
+        drawLabel("Scale", scaleSliderY);
+        drawLabel("Background color and opacity", opacitySliderY);
+
+        drawSection("Teammate markers", TEAMMATE_MARKERS);
+        drawLabel("Skin glow", glowTeammateButton.yPosition);
+        drawLabel("Travel trail", teammateTrailButton.yPosition);
+
+        drawSection("Invites and loot", INVITES_AND_LOOT);
+        drawLabel("Team invite notifier", teamInviteNotifierButton.yPosition);
+        drawLabel("Auto Team Accept", autoTeamInviteButton.yPosition);
+        drawLabel("Ask for Loot", askForLootButton.yPosition);
+        drawLabel("Loot Call", lootCallButton.yPosition);
+    }
+
+    private void drawLabel(String label, int y) {
+        GuiScrollFade.drawLabel(fontRendererObj, label, layoutLabelX, y, 6, BUTTON_HEIGHT,
+                scroll.getVisibleTop(), scroll.getVisibleBottom(), scroll.getOffset(), scroll.getMaxScroll());
+    }
+
+    private void drawSection(String label, int section) {
+        int y = layoutRowStartY + section - scroll.getOffset();
+        int left = layoutLabelX + fontRendererObj.getStringWidth(label) + 8;
+        int right = layoutRightColX + BUTTON_WIDTH;
+        float fade = GuiScrollFade.alphaForY(y + 5, scroll.getVisibleTop(), scroll.getVisibleBottom(),
+                scroll.getOffset(), scroll.getMaxScroll());
+        if (fade >= 0.02F) {
+            GuiScrollFade.drawStringWithShadow(fontRendererObj, label, layoutLabelX, y + 1, 0xAAE2AA, fade);
+            Gui.drawRect(left, y + 5, right, y + 6, GuiScrollFade.withOpacity(0x706A916A, fade));
+        }
+    }
+
+    private float rowFade(int y) {
+        int top = scroll.getVisibleTop();
+        int bottom = scroll.getVisibleBottom();
+        return GuiScrollFade.intersectsVisible(y, BUTTON_HEIGHT, top, bottom)
+                ? GuiScrollFade.alphaForY(y + BUTTON_HEIGHT / 2, top, bottom, scroll.getOffset(), scroll.getMaxScroll())
+                : 0.0F;
+    }
+
+    private void updateHudControlAvailability() {
+        boolean enabled = PlayerTarget.isEnabled();
+        textShadowButton.enabled = enabled;
+        verticalDistanceButton.enabled = enabled;
+        tauntInfoButton.enabled = enabled;
+    }
+
+    private boolean isHoveringDisabledHudControl(GuiButton button, int mouseX, int mouseY) {
+        return button.visible && !button.enabled
+                && mouseX >= button.xPosition && mouseX < button.xPosition + button.width
+                && isPointerOnRow(mouseY, button.yPosition);
+    }
+
+    private boolean isPointerOnRow(int mouseY, int rowY) {
+        return mouseY >= Math.max(scroll.getVisibleTop(), rowY)
+                && mouseY < Math.min(scroll.getVisibleBottom(), rowY + BUTTON_HEIGHT)
+                && rowFade(rowY) >= 0.02F;
     }
     
     private void drawPreviewHudText(String text, int x, int y, int color) {
@@ -707,11 +784,6 @@ public class TeammateTrackerGUI extends GuiScreen {
         return (scale - 0.5f) / 3.5f;
     }
 
-    private void drawScaleSlider(int x, int y, String label) {
-        SCALE_SLIDER_STYLE.draw(fontRendererObj, x, y, SLIDER_W, SLIDER_H, scaleNormalized(),
-                0xFF4CAF50, label);
-    }
-
     @Override
     public void handleMouseInput() throws java.io.IOException {
         super.handleMouseInput();
@@ -720,26 +792,40 @@ public class TeammateTrackerGUI extends GuiScreen {
 
     @Override
     public void mouseClicked(int mouseX, int mouseY, int mouseButton) throws java.io.IOException {
+        updateHudControlAvailability();
         if (scroll.mouseClicked(mouseX, mouseY, mouseButton)) {
+            positionFields.commitAndUnfocus();
             return;
         }
-        try {
-            super.mouseClicked(mouseX, mouseY, mouseButton);
-        } catch (Exception e) {
-            // Ignore
+        if (isPointerOnRow(mouseY, posXInputY)) {
+            positionFields.mouseClicked(mouseX, mouseY, mouseButton);
+        } else {
+            positionFields.commitAndUnfocus();
         }
-        positionFields.mouseClicked(mouseX, mouseY, mouseButton);
 
-        if (mouseX >= scaleSliderX && mouseX <= scaleSliderX + SLIDER_W &&
-            mouseY >= scaleSliderY && mouseY <= scaleSliderY + SLIDER_H) {
+        boolean inViewport = mouseY >= scroll.getVisibleTop() && mouseY < scroll.getVisibleBottom();
+        if (inViewport && rowFade(opacitySliderY) >= 0.02F
+                && (isPointerOnRow(mouseY, opacitySliderY) || bgOpacityRow.isPointerOverOpenPicker(mouseX, mouseY))) {
+            if (bgOpacityRow.mouseClicked(mc, mouseX, mouseY, mouseButton)) {
+                return;
+            }
+        } else if (mouseButton == 0) {
+            bgOpacityRow.closePicker();
+        }
+
+        if (mouseButton == 0 && isPointerOnRow(mouseY, scaleSliderY)
+                && mouseX >= scaleSliderX && mouseX < scaleSliderX + SLIDER_W) {
             isDraggingScale = true;
             updateScaleFromMouse(mouseX);
+            return;
         }
-        
-        // Check opacity slider
-        if (bgOpacityRow != null) {
-            bgOpacityRow.setBounds(opacitySliderX, opacitySliderY, SLIDER_W, SLIDER_H);
-            if (bgOpacityRow.mouseClicked(mc, mouseX, mouseY, mouseButton)) {
+
+        for (GuiButton button : buttonList) {
+            if ((button == backButton || isPointerOnRow(mouseY, button.yPosition))
+                    && button.visible && button.enabled
+                    && mouseX >= button.xPosition && mouseX < button.xPosition + button.width
+                    && mouseY >= button.yPosition && mouseY < button.yPosition + button.height) {
+                super.mouseClicked(mouseX, mouseY, mouseButton);
                 return;
             }
         }
@@ -763,7 +849,6 @@ public class TeammateTrackerGUI extends GuiScreen {
         scroll.mouseReleased(state);
         super.mouseReleased(mouseX, mouseY, state);
         isDraggingScale = false;
-        isDraggingOpacity = false;
         if (bgOpacityRow != null) {
             bgOpacityRow.mouseReleased(mouseX, mouseY);
         }
@@ -804,6 +889,9 @@ public class TeammateTrackerGUI extends GuiScreen {
 
     @Override
     public void actionPerformed(GuiButton button) {
+        if (!button.enabled) {
+            return;
+        }
         switch (button.id) {
             case 0:
                 // Back
@@ -813,6 +901,7 @@ public class TeammateTrackerGUI extends GuiScreen {
                 boolean now = !PlayerTarget.isEnabled();
                 PlayerTarget.setEnabledFromGUI(now);
                 toggleButton.displayString = getToggleButtonText();
+                updateHudControlAvailability();
                 enabledOverlays.onToggled("main", now);
                 break;
             }
@@ -828,7 +917,7 @@ public class TeammateTrackerGUI extends GuiScreen {
                 break;
             case 9:
                 this.mc.displayGuiScreen(new GomodHudEditorGUI(this,
-                        EnumChatFormatting.GRAY + "Back to Teammate Tracker Settings"));
+                        EnumChatFormatting.GRAY + "Back to Teammate Settings"));
                 break;
             case 6: {
                 PlayerTarget.setShowTauntInfo(!PlayerTarget.isShowTauntInfo());
@@ -866,7 +955,20 @@ public class TeammateTrackerGUI extends GuiScreen {
                 enabledOverlays.onToggled("teamInviteNotifier", now);
                 break;
             }
+            case 12:
+                mc.displayGuiScreen(new AutoTeamInviteGUI(this));
+                break;
+            case 13:
+                mc.displayGuiScreen(new AskForLootSettingsGUI(this));
+                break;
+            case 14:
+                mc.displayGuiScreen(new LootCallSettingsGUI(this));
+                break;
         }
+    }
+
+    private static String configureLabel(boolean enabled) {
+        return "Configure " + (enabled ? EnumChatFormatting.GREEN + "(On)" : EnumChatFormatting.GRAY + "(Off)");
     }
 
     private String getToggleButtonText() {

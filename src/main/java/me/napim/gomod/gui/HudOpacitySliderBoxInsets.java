@@ -376,31 +376,39 @@ public final class HudOpacitySliderBoxInsets {
 
     public static void draw(FontRenderer fr, Module module, int x, int y, int width, int height, float normalized,
             int accentArgb, String label) {
+        draw(fr, module, x, y, width, height, normalized, accentArgb, label, 1.0F);
+    }
+
+    static void draw(FontRenderer fr, Module module, int x, int y, int width, int height, float normalized,
+            int accentArgb, String label, float opacity) {
         normalized = clamp01(normalized);
         BoxInsets ins = get(module);
 
-        Gui.drawRect(x, y, x + width, y + height, 0xFF1A1A1A);
+        Gui.drawRect(x, y, x + width, y + height, GuiScrollFade.argb(opacity, 0x1A1A1A));
 
         int innerL = x + ins.left;
         int innerT = y + ins.up;
         int innerR = x + width - ins.right;
         int innerB = y + height - ins.down;
         if (innerR > innerL && innerB > innerT) {
-            Gui.drawRect(innerL, innerT, innerR, innerB, 0xFF0F0F0F);
+            Gui.drawRect(innerL, innerT, innerR, innerB, GuiScrollFade.argb(opacity, 0x0F0F0F));
             int innerW = innerR - innerL;
             int fillWidth = Math.max(0, Math.min(innerW, (int) (normalized * innerW)));
             if (fillWidth > 0) {
-                Gui.drawRect(innerL, innerT, innerL + fillWidth, innerB, accentArgb);
+                Gui.drawRect(innerL, innerT, innerL + fillWidth, innerB, GuiScrollFade.withOpacity(accentArgb, opacity));
                 if (innerT + 1 < innerB) {
-                    Gui.drawRect(innerL, innerT, innerL + fillWidth, innerT + 1, 0x40FFFFFF);
+                    Gui.drawRect(innerL, innerT, innerL + fillWidth, innerT + 1,
+                            GuiScrollFade.withOpacity(0x40FFFFFF, opacity));
                 }
             }
         }
 
-        Gui.drawRect(x, y, x + width, y + 1, 0xFF404040);
-        Gui.drawRect(x, y + height - 1, x + width, y + height, 0xFF202020);
-        Gui.drawRect(x, y, x + 1, y + height, 0xFF404040);
-        Gui.drawRect(x + width - 1, y, x + width, y + height, 0xFF202020);
+        int lightEdge = GuiScrollFade.argb(opacity, 0x404040);
+        int darkEdge = GuiScrollFade.argb(opacity, 0x202020);
+        Gui.drawRect(x, y, x + width, y + 1, lightEdge);
+        Gui.drawRect(x, y + height - 1, x + width, y + height, darkEdge);
+        Gui.drawRect(x, y, x + 1, y + height, lightEdge);
+        Gui.drawRect(x + width - 1, y, x + width, y + height, darkEdge);
 
         if (debugOverlay) {
             Gui.drawRect(x, y, x + width, y + 1, 0xFFFFFF00);
@@ -419,7 +427,7 @@ public final class HudOpacitySliderBoxInsets {
             }
         }
 
-        drawCenteredLabel(fr, label, x, y, width, height);
+        drawCenteredLabel(fr, label, x, y, width, height, opacity);
     }
 
     public static void drawValueBar(FontRenderer fr, Module module, int x, int y, int width, int height, int value0to255,
@@ -449,15 +457,16 @@ public final class HudOpacitySliderBoxInsets {
         return Math.round(normalizedFromMouseXOuter(mouseX, x, width) * 255.0f);
     }
 
-    private static void drawCenteredLabel(FontRenderer fr, String label, int x, int y, int width, int height) {
-        if (label == null || label.isEmpty() || fr == null) {
+    private static void drawCenteredLabel(FontRenderer fr, String label, int x, int y, int width, int height,
+            float opacity) {
+        if (label == null || label.isEmpty() || fr == null || opacity < 0.04F) {
             return;
         }
         int textWidth = fr.getStringWidth(label);
         int textX = x + (width - textWidth) / 2;
         int textY = y + (height - 8) / 2;
-        fr.drawString(label, textX + 1, textY + 1, 0x80000000, false);
-        fr.drawString(label, textX, textY, 0xFFFFFFFF, false);
+        fr.drawString(label, textX + 1, textY + 1, GuiScrollFade.withOpacity(0x80000000, opacity), false);
+        fr.drawString(label, textX, textY, GuiScrollFade.argb(opacity, 0xFFFFFF), false);
     }
 
     private static int clamp(int px) {

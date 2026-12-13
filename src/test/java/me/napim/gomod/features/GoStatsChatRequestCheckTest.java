@@ -35,16 +35,24 @@ public class GoStatsChatRequestCheckTest {
 
     @Test
     public void parsesOutgoingGoStatsTriggers() {
+        expect("@gostats should I rush?", "should I rush?", false);
+        expect("who won? @GOSTATS", "who won?", false);
+        expect("@gostats, who won?", ", who won?", false);
         expect("hi @gostats123", "hi", false);
         expect("@GOSTATS123 compare these stats @gostats123", "compare these stats", false);
-        expect("/msg Friend @gostats123 tell me more", "tell me more", true);
-        expect("/shout @gostats123 should I rush mid?", "should I rush mid?", false);
+        expect("@gostats123 compare these stats @gostats", "compare these stats", false);
+        expect("/msg Friend @gostats tell me more", "tell me more", true);
+        expect("/shout @gostats should I rush mid?", "should I rush mid?", false);
         expect("/r @gostats123 who won?", "who won?", true);
-        expect("/reply who won? @gostats123", "who won?", true);
+        expect("/reply who won? @gostats", "who won?", true);
         expectNull("ordinary chat without a mention");
-        expectNull("/warp @gostats123 lobby");
+        expectNull("hello @gostatsbot");
+        expectNull("hello @gostats1234");
+        expectNull("hello @gostats_alt");
+        expectNull("hello player@gostats.example");
+        expectNull("/warp @gostats lobby");
         expectNull("/msg friend");
-        expectNull("<gostats123> @gostats123 should not recurse");
+        expectNull("<gostats123> @gostats should not recurse");
         expectNull(null);
     }
 

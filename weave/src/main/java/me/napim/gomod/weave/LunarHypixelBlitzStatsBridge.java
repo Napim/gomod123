@@ -1,5 +1,6 @@
 package me.napim.gomod.weave;
 
+import me.napim.gomod.features.BlitzSoloExtendedResults;
 import me.napim.gomod.features.LunarConnectionDiagnostics;
 import me.napim.gomod.util.GameContext;
 import net.minecraft.client.Minecraft;
@@ -36,6 +37,8 @@ public final class LunarHypixelBlitzStatsBridge {
     private static volatile String modelBaseModeGetterMethod;
     private static volatile String modelBaseGameIdField;
     private static volatile String modelBaseChildField;
+    private static volatile String nativeResultModelClassName;
+    private static volatile String nativeResultLatchMethod;
     private static volatile String hypixelStatsInLobbyField;
     private static volatile String hypixelStatsGameIdField;
     private static volatile String hypixelStatsChildParentMethod;
@@ -55,7 +58,7 @@ public final class LunarHypixelBlitzStatsBridge {
                     + "you won!?\\s+want to play again\\b.*)$",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern WIN_BONUS_LINE = Pattern.compile(
-            "^\\+\\d+(?:,\\d{3})* coins! \\(win bonus\\)$", Pattern.CASE_INSENSITIVE);
+            "^\\+\\d+(?:,\\d{3})* coins!(?: \\([^()]+\\))* \\(win bonus\\)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern PLACEMENT_LINE = Pattern.compile(
             "^you came in (\\d+)(?:st|nd|rd|th) place!?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern WINNER_LINE = Pattern.compile(
@@ -64,6 +67,8 @@ public final class LunarHypixelBlitzStatsBridge {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern WINNING_TEAM_LINE = Pattern.compile(
             "^winning team\\s*[-:\\u2013\\u2014]\\s*(.+?)\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DRAW_LINE = Pattern.compile(
+            "^(?:winner|winning team)\\s*[-:\\u2013\\u2014]\\s*draw!$", Pattern.CASE_INSENSITIVE);
     private static final Pattern LOSS_LINE = Pattern.compile(
             "^(?:you did not win!?|you lost(?: the game)?!?)$",
             Pattern.CASE_INSENSITIVE);
@@ -88,8 +93,9 @@ public final class LunarHypixelBlitzStatsBridge {
     private static final ThreadLocal<Boolean> constructingBlitzModel = new ThreadLocal<>();
     private static final Map<Object, Object> blitzChildByParent = new WeakHashMap<>();
     private static final Map<Object, Boolean> blitzChildren = new WeakHashMap<>();
-    private static final Map<Object, Boolean> blitzModels = new WeakHashMap<>();
+    private static final Map<Object, DrawCounter> blitzModels = new WeakHashMap<>();
     private static final Map<Object, String> blitzStatsGroups = new WeakHashMap<>();
+    private static final Map<Object, Object> blitzDrawOptions = new WeakHashMap<>();
     private static final Map<Object, Boolean> blitzParserInstances = new WeakHashMap<>();
     private static final Map<Object, Object> modelByParser = new WeakHashMap<>();
     private static final Map<Object, Match> blitzMatches = new WeakHashMap<>();
@@ -98,6 +104,16 @@ public final class LunarHypixelBlitzStatsBridge {
     private static volatile WeakReference<Object> explicitBlitzWorld = new WeakReference<>(null);
     private static volatile WeakReference<Object> nonBlitzWorld = new WeakReference<>(null);
     private static volatile long lastExplicitBlitzContextMs;
+
+    private static final class DrawCounter {
+        final Object option;
+        final Method increment;
+
+        DrawCounter(Object option, Method increment) {
+            this.option = option;
+            this.increment = increment;
+        }
+    }
 
     private static final class Match {
         final WeakReference<Object> world;
@@ -111,6 +127,7 @@ public final class LunarHypixelBlitzStatsBridge {
         boolean started;
         boolean died;
         boolean soloLossPending;
+        boolean soloLossRecorded;
         boolean finished;
 
         Match(Object world) {
@@ -124,11 +141,14 @@ public final class LunarHypixelBlitzStatsBridge {
     public static void registerBlitzModel(Object model) {
         if (!Boolean.TRUE.equals(constructingBlitzModel.get()) || model == null) return;
         synchronized (blitzModels) {
-            if (Boolean.TRUE.equals(blitzModels.get(model))) return;
-            blitzModels.put(model, Boolean.TRUE);
+            if (blitzModels.containsKey(model)) return;
+            blitzModels.put(model, null);
         }
         linkBlitzParser(model);
-        markBlitzStatsGroups(model);
+        DrawCounter draws = markBlitzStatsGroups(model);
+        synchronized (blitzModels) {
+            blitzModels.put(model, draws);
+        }
     }
 
     private static void linkBlitzParser(Object model) {
@@ -205,8 +225,14 @@ public final class LunarHypixelBlitzStatsBridge {
         }
     }
 
-    private static void markBlitzStatsGroups(Object model) {
+    static void registerNativeResultLatch(String modelClassName, String methodName) {
+        nativeResultModelClassName = modelClassName.replace('/', '.');
+        nativeResultLatchMethod = methodName;
+    }
+
+    private static DrawCounter markBlitzStatsGroups(Object model) {
         int marked = 0;
+        DrawCounter draws = null;
         try {
             Class<?> groupType = resolveStatsOptionGroupClass(model.getClass().getClassLoader());
             for (Class<?> type = model.getClass(); type != null; type = type.getSuperclass()) {
@@ -218,10 +244,19 @@ public final class LunarHypixelBlitzStatsBridge {
                         if (groupType != null ? !groupType.isInstance(value) : !looksLikeStatsOptionGroup(value.getClass())) {
                             continue;
                         }
+                        String groupId = optionId(value);
                         synchronized (blitzStatsGroups) {
-                            blitzStatsGroups.put(value, optionId(value));
+                            blitzStatsGroups.put(value, groupId);
                         }
                         marked++;
+                        if (draws == null && "session".equals(groupId)) {
+                            draws = createDrawCounter(value);
+                            if (draws != null) {
+                                synchronized (blitzStatsGroups) {
+                                    blitzDrawOptions.put(value, draws.option);
+                                }
+                            }
+                        }
                     } catch (Throwable ignored) {
                     }
                 }
@@ -231,8 +266,24 @@ public final class LunarHypixelBlitzStatsBridge {
                     + failure.getClass().getSimpleName() + ": " + failure.getMessage());
         }
         LunarConnectionDiagnostics.recordOnceAfterStart("hypixel_stats.blitz_option_groups", model.getClass().getName(),
-                "modelRegistered=true markedGroups=" + marked);
+                "modelRegistered=true markedGroups=" + marked + " drawCounter=" + (draws != null));
         System.out.println("[gomod] Isolated " + marked + " Lunar Blitz stat option groups");
+        return draws;
+    }
+
+    /** Reuse the native Games counter type so visibility, formatting and session reset use the same path. */
+    private static DrawCounter createDrawCounter(Object group) throws ReflectiveOperationException {
+        for (Field field : group.getClass().getDeclaredFields()) {
+            if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) continue;
+            field.setAccessible(true);
+            Object option = field.get(group);
+            if (!"games".equals(optionId(option))) continue;
+            Class<?> type = option.getClass();
+            Constructor<?> constructor = type.getConstructor(String.class, String.class);
+            Method increment = type.getMethod("increment");
+            return new DrawCounter(constructor.newInstance("Draws", "Show Draws"), increment);
+        }
+        return null;
     }
 
     private static Class<?> resolveStatsOptionGroupClass(ClassLoader loader) {
@@ -271,16 +322,23 @@ public final class LunarHypixelBlitzStatsBridge {
     public static List<?> filterBlitzStats(List<?> nativeOptions, Object group) {
         if (nativeOptions == null || group == null) return nativeOptions;
         String groupId;
+        Object drawOption;
         synchronized (blitzStatsGroups) {
             if (!blitzStatsGroups.containsKey(group)) return nativeOptions;
             groupId = blitzStatsGroups.get(group);
+            drawOption = blitzDrawOptions.get(group);
         }
 
         List<Object> filtered = new ArrayList<>(nativeOptions.size());
         for (Object option : nativeOptions) {
             String id = optionId(option);
             if (isBlitzStat(id)) filtered.add(option);
+            if (drawOption != null && "losses".equals(id)) {
+                filtered.add(drawOption);
+                drawOption = null;
+            }
         }
+        if (drawOption != null) filtered.add(drawOption);
         LunarConnectionDiagnostics.recordOnceAfterStart("hypixel_stats.blitz_option_filter",
                 group.getClass().getName() + ":" + groupId,
                 "group=" + groupId + " sourceCount=" + nativeOptions.size() + " kept=" + filtered.size());
@@ -359,7 +417,7 @@ public final class LunarHypixelBlitzStatsBridge {
 
     public static boolean isBlitzModel(Object model) {
         synchronized (blitzModels) {
-            return Boolean.TRUE.equals(blitzModels.get(model));
+            return blitzModels.containsKey(model);
         }
     }
 
@@ -526,8 +584,8 @@ public final class LunarHypixelBlitzStatsBridge {
             start = LOCAL_KILL.matcher(message).matches()
                     || LOCAL_DEATH.matcher(message).matches()
                     || WIN_LINE.matcher(message).matches()
-                    || WINNER_LINE.matcher(message).matches()
-                    || WINNING_TEAM_LINE.matcher(message).matches()
+                    || ((WINNER_LINE.matcher(message).matches() || WINNING_TEAM_LINE.matcher(message).matches())
+                            && !DRAW_LINE.matcher(message).matches())
                     || LOSS_LINE.matcher(message).matches()
                     || message.regionMatches(true, 0, SOLO_RULE, 0, SOLO_RULE.length());
         }
@@ -713,8 +771,12 @@ public final class LunarHypixelBlitzStatsBridge {
             if (mc == null || mc.theWorld == null || !GameContext.isOnHypixel(mc)) return event(parser, "NONE");
             Object key = matchKeyForParser(parser);
             String eventName = classifyBlitzEventInternal(
-                    key, rawMessage, mc.theWorld, currentScoreboardTitle(mc), localPlayerName(),
+                    key, rawMessage, mc.theWorld, currentScoreboardTitle(mc), () -> localChatName(mc),
                     nativeModelMode(key), System.currentTimeMillis());
+            if ("DRAW".equals(eventName)) {
+                finishBlitzDraw(key);
+                return event(parser, "NONE");
+            }
             return event(parser, eventName);
         } catch (Throwable ignored) {
             return event(parser, "NONE");
@@ -722,7 +784,7 @@ public final class LunarHypixelBlitzStatsBridge {
     }
 
     static String classifyBlitzEventInternal(Object matchKey, String rawMessage, Object world,
-            String scoreboardTitle, String localName, String nativeMode, long now) {
+            String scoreboardTitle, Supplier<String> localChatName, String nativeMode, long now) {
         if (matchKey == null || rawMessage == null || world == null) return "NONE";
         String message = stripFormatting(rawMessage).trim().replaceAll("\\s+", " ");
         if (message.isEmpty()) return "NONE";
@@ -739,7 +801,8 @@ public final class LunarHypixelBlitzStatsBridge {
         String victim = kill.matches() ? firstCapture(kill) : null;
         boolean localDeath = LOCAL_DEATH.matcher(message).matches();
         Matcher publicKill = PUBLIC_KILL.matcher(message);
-        if (publicKill.matches() && localName != null && !localName.isEmpty()) {
+        if (publicKill.matches()) {
+            String localName = localChatName.get();
             if (publicKill.group(2).equalsIgnoreCase(localName)) victim = publicKill.group(1);
             if (publicKill.group(1).equalsIgnoreCase(localName)) localDeath = true;
         }
@@ -774,7 +837,11 @@ public final class LunarHypixelBlitzStatsBridge {
 
         String result = null;
         String resultSource = null;
-        if (match.started && WIN_BONUS_LINE.matcher(message).matches()) {
+        if (DRAW_LINE.matcher(message).matches()) {
+            if (!match.started) return "NONE";
+            result = "DRAW";
+            resultSource = "draw-announcement-chat";
+        } else if (match.started && WIN_BONUS_LINE.matcher(message).matches()) {
             result = "WIN";
             resultSource = "win-bonus-chat";
         } else if (WIN_LINE.matcher(message).matches()) {
@@ -791,6 +858,7 @@ public final class LunarHypixelBlitzStatsBridge {
             if (result == null && winner.matches()) {
                 String winnerName = winner.group(1).trim();
                 if (!"draw".equalsIgnoreCase(winnerName)) {
+                    String localName = localChatName.get();
                     if (localName != null && !localName.isEmpty()) {
                         result = winnerName.equalsIgnoreCase(localName) ? "WIN" : "LOSS";
                         resultSource = "winner-announcement-chat";
@@ -799,6 +867,7 @@ public final class LunarHypixelBlitzStatsBridge {
             }
             Matcher winningTeam = WINNING_TEAM_LINE.matcher(message);
             if (result == null && winningTeam.matches()) {
+                String localName = localChatName.get();
                 if (localName != null && !localName.isEmpty()) {
                     result = containsPlayerName(winningTeam.group(1), localName) ? "WIN" : "LOSS";
                     resultSource = "winning-team-chat";
@@ -812,11 +881,29 @@ public final class LunarHypixelBlitzStatsBridge {
 
         if (result != null && !match.finished) {
             match.finished = true;
+            if (match.soloLossRecorded) return "NONE";
             LunarConnectionDiagnostics.record("hypixel_stats.blitz_session_event",
                     "event=" + result + " source=" + resultSource);
             return result;
         }
         return "NONE";
+    }
+
+    /** Apply Lunar's result latch and game-end transition without calling its win or loss accounting. */
+    static void finishBlitzDraw(Object model) throws ReflectiveOperationException {
+        String methodName = nativeResultLatchMethod;
+        if (methodName == null || !isBlitzModel(model)) return;
+        Class<?> owner = Class.forName(nativeResultModelClassName, false, model.getClass().getClassLoader());
+        if (!owner.isInstance(model)) return;
+        Method latch = owner.getDeclaredMethod(methodName);
+        latch.setAccessible(true);
+        if (!Boolean.TRUE.equals(latch.invoke(model))) return;
+
+        DrawCounter draws;
+        synchronized (blitzModels) {
+            draws = blitzModels.get(model);
+        }
+        if (draws != null) draws.increment.invoke(draws.option);
     }
 
     private static Match observeChat(Object matchKey, String message, Object world, String scoreboardTitle, long now) {
@@ -939,7 +1026,8 @@ public final class LunarHypixelBlitzStatsBridge {
             Match match = blitzMatches.get(matchKey);
             if (match == null || !match.soloLossPending || match.finished) return false;
             match.soloLossPending = false;
-            match.finished = true;
+            // A solo death decides the result while the server can still credit kills in this match.
+            match.soloLossRecorded = true;
         }
         LunarConnectionDiagnostics.record("hypixel_stats.blitz_session_event", "event=LOSS source=solo-elimination");
         return true;
@@ -1136,13 +1224,10 @@ public final class LunarHypixelBlitzStatsBridge {
         lastExplicitBlitzContextMs = 0L;
     }
 
-    private static String localPlayerName() {
-        try {
-            Minecraft minecraft = Minecraft.getMinecraft();
-            return minecraft == null || minecraft.thePlayer == null ? null : minecraft.thePlayer.getName();
-        } catch (Throwable ignored) {
-            return null;
-        }
+    private static String localChatName(Minecraft minecraft) {
+        if (minecraft.thePlayer == null) return null;
+        String nick = BlitzSoloExtendedResults.resolveLocalHypixelNick(minecraft);
+        return nick == null ? minecraft.thePlayer.getName() : nick;
     }
 
     private static String callString(Object target, String methodName) {

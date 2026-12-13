@@ -3,7 +3,7 @@
     "modid": "gomod123",
     "name": "gomod123",
     "description": "Forge 1.8.9 client mod (Weave-era code ported; maintained on Forge only).",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "mcversion": "1.8.9",
     "url": "",
     "authorList": ["napim"],

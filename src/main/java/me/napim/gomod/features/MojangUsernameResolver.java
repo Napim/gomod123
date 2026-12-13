@@ -2,6 +2,7 @@ package me.napim.gomod.features;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import me.napim.gomod.util.MojangProfileApi;
 
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
@@ -152,52 +153,57 @@ public final class MojangUsernameResolver {
             return null;
         }
 
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL("https://api.mojang.com/users/profiles/minecraft/" + trimmed);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(CONNECT_MS);
-            conn.setReadTimeout(READ_MS);
-            conn.setRequestProperty("User-Agent", "gomod123-mojang");
-            int code = conn.getResponseCode();
-            if (code == 200) {
-                try (InputStreamReader reader = new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)) {
-                    JsonObject root = new JsonParser().parse(reader).getAsJsonObject();
-                    if (root == null || !root.has("name")) {
-                        BACKOFF_UNTIL_MS.put(key, now + ERROR_BACKOFF_MS);
-                        return null;
+        String[] urls = new String[] {
+                MojangProfileApi.mowojangUsernameUrl(trimmed),
+                MojangProfileApi.officialUsernameUrl(trimmed)
+        };
+        int lastStatus = -1;
+        for (String targetUrl : urls) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(targetUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(CONNECT_MS);
+                conn.setReadTimeout(READ_MS);
+                conn.setRequestProperty("User-Agent", "gomod123-mojang");
+                int code = conn.getResponseCode();
+                lastStatus = code;
+                if (code == 200) {
+                    try (InputStreamReader reader = new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)) {
+                        JsonObject root = new JsonParser().parse(reader).getAsJsonObject();
+                        if (root == null || !root.has("name")) {
+                            continue;
+                        }
+                        String canonical = root.get("name").getAsString();
+                        if (canonical == null || canonical.trim().isEmpty()) {
+                            continue;
+                        }
+                        String id = root.has("id") && !root.get("id").isJsonNull() ? root.get("id").getAsString() : "";
+                        MojangProfile profile = new MojangProfile(canonical, id);
+                        PROFILE_CACHE.put(key, profile);
+                        PROFILE_CACHE.put(canonical.toLowerCase(Locale.ROOT), profile);
+                        BACKOFF_UNTIL_MS.remove(key);
+                        return profile;
                     }
-                    String canonical = root.get("name").getAsString();
-                    if (canonical == null || canonical.trim().isEmpty()) {
-                        BACKOFF_UNTIL_MS.put(key, now + ERROR_BACKOFF_MS);
-                        return null;
-                    }
-                    String id = root.has("id") && !root.get("id").isJsonNull() ? root.get("id").getAsString() : "";
-                    MojangProfile profile = new MojangProfile(canonical, id);
-                    PROFILE_CACHE.put(key, profile);
-                    PROFILE_CACHE.put(canonical.toLowerCase(Locale.ROOT), profile);
-                    BACKOFF_UNTIL_MS.remove(key);
-                    return profile;
+                }
+                if (code == 204 || code == 404) {
+                    BACKOFF_UNTIL_MS.put(key, now + NOT_FOUND_BACKOFF_MS);
+                    return null;
+                }
+            } catch (Exception ignored) {
+                // Fall back to next endpoint
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
                 }
             }
-            if (code == 204 || code == 404) {
-                BACKOFF_UNTIL_MS.put(key, now + NOT_FOUND_BACKOFF_MS);
-                return null;
-            }
-            if (code == 429) {
-                BACKOFF_UNTIL_MS.put(key, now + RATE_LIMIT_BACKOFF_MS);
-                return null;
-            }
-            BACKOFF_UNTIL_MS.put(key, now + ERROR_BACKOFF_MS);
-            return null;
-        } catch (Exception ignored) {
-            BACKOFF_UNTIL_MS.put(key, now + ERROR_BACKOFF_MS);
-            return null;
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
-            }
         }
+        if (lastStatus == 429) {
+            BACKOFF_UNTIL_MS.put(key, now + RATE_LIMIT_BACKOFF_MS);
+        } else {
+            BACKOFF_UNTIL_MS.put(key, now + ERROR_BACKOFF_MS);
+        }
+        return null;
     }
 }

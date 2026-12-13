@@ -116,27 +116,43 @@ public final class HudPositionFieldPair {
     }
 
     public void draw() {
+        draw(1.0F);
+    }
+
+    void draw(float opacity) {
         if (fieldX == null || fieldY == null) {
             return;
         }
         int y = frameY - scrollOffset;
         int gap = GuiHeader.HUD_POSITION_BUTTON_PAIR_GAP_PX;
-        drawInsetFrame(frameX, y, frameHalfW);
-        fieldX.drawTextBox();
-        drawInsetFrame(frameX + frameHalfW + gap, y, frameHalfW);
-        fieldY.drawTextBox();
+        drawFadedField(fieldX, frameX, y, opacity);
+        drawFadedField(fieldY, frameX + frameHalfW + gap, y, opacity);
+    }
+
+    private void drawFadedField(GuiTextField field, int x, int y, float opacity) {
+        drawInsetFrame(x, y, frameHalfW, opacity);
+        if (opacity >= 1.0F) {
+            field.drawTextBox();
+        } else {
+            field.setTextColor(GuiScrollFade.argb(opacity, 0xE0E0E0));
+            field.drawTextBox();
+            field.setTextColor(0xE0E0E0);
+        }
     }
 
     public static void drawInsetFrame(int x, int y, int width) {
+        drawInsetFrame(x, y, width, 1.0F);
+    }
+
+    private static void drawInsetFrame(int x, int y, int width, float opacity) {
         int h = GuiHeader.HUD_POSITION_FIELD_HEIGHT;
-        int borderColor = 0xFFFFFFFF;
-        int fillColor = 0xFF000000;
+        int borderColor = GuiScrollFade.argb(opacity, 0xFFFFFF);
+        int fillColor = GuiScrollFade.argb(opacity, 0);
         Gui.drawRect(x, y, x + width, y + h, fillColor);
         Gui.drawRect(x, y, x + width, y + 1, borderColor);
         Gui.drawRect(x, y + h - 1, x + width, y + h, borderColor);
         Gui.drawRect(x, y, x + 1, y + h, borderColor);
         Gui.drawRect(x + width - 1, y, x + width, y + h, borderColor);
-        Gui.drawRect(x + 1, y + 1, x + width - 1, y + h - 1, fillColor);
     }
 
     public static void drawField(GuiTextField field, int outerX, int outerY, int outerW) {
@@ -162,7 +178,13 @@ public final class HudPositionFieldPair {
             unfocus(fieldX);
             layoutTextInFrame(fieldY, yFrameX, y, frameHalfW);
             fieldY.mouseClicked(mouseX, mouseY, mouseButton);
-        } else if (isFocused()) {
+        } else {
+            commitAndUnfocus();
+        }
+    }
+
+    void commitAndUnfocus() {
+        if (isFocused()) {
             tryApply();
             unfocusAll();
         }

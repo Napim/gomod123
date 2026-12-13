@@ -1,37 +1,32 @@
 package me.napim.gomod.gui;
 
-import me.napim.gomod.features.GomodFixes;
 import me.napim.gomod.features.ConfigManager;
-import org.lwjgl.input.Mouse;
-import java.io.IOException;
+import me.napim.gomod.features.GomodFixes;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
-import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.util.EnumChatFormatting;
 
-import java.util.Arrays;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
-/**
- * Miscellaneous → Fixes: Hypixel TAB cleanup, nametag depth, and idle GUI entity rendering.
- */
+/** Settings for individual gameplay and rendering fixes. */
 public class FixesSettingsGUI extends GuiScreen {
-
-    private static final int BUTTON_WIDTH = 260;
+    private static final int PANEL_WIDTH = 400;
+    private static final int CONTROL_WIDTH = 120;
     private static final int BUTTON_HEIGHT = 20;
-    private static final int GAP = 8;
+    private static final int ROW_SPACING = 25;
+    private static final int BACK_WIDTH = 200;
 
     private final GuiScreen parent;
-    private GuiButton hypixelDupeTabButton;
-    private GuiButton hypixelDeadTabButton;
-    private GuiButton nametagsThroughChestsButton;
-    private GuiButton thunderRenderFixButton;
-    private GuiButton forceReplayHealthTagsButton;
-    private GuiButton blitzRektHitboxButton;
-    private GuiButton blitzPregameViewButton;
-    private GuiButton unbotheredTauntButton;
-    private int scroll, contentTop, contentBottom, maxScroll;
+    private final List<FixRow> rows = new ArrayList<>();
+    private final GuiSmoothScroll scroll = new GuiSmoothScroll();
     private GuiButton backButton;
+    private int labelX;
+    private int controlX;
+    private int firstRowY;
 
     public FixesSettingsGUI(GuiScreen parent) {
         this.parent = parent;
@@ -39,292 +34,211 @@ public class FixesSettingsGUI extends GuiScreen {
 
     @Override
     public void initGui() {
-        super.initGui();
-        ScaledResolution sr = new ScaledResolution(mc);
-        int cx = sr.getScaledWidth() / 2;
-        int sh = sr.getScaledHeight();
-        int backY = GuiHeader.backButtonY(sh, BUTTON_HEIGHT);
-        int titleBottom = GuiHeader.STANDARD_TITLE_Y + fontRendererObj.FONT_HEIGHT + 14;
-        boolean weave = GomodFixes.isWeaveRuntime();
-        boolean pregameViewAvailable = GomodFixes.isBlitzPregameViewAvailable();
-        int controlCount = 6 + (weave ? 1 : 0) + (pregameViewAvailable ? 1 : 0);
-        int controlGap = Math.min(GAP, Math.max(2,
-                (backY - 10 - titleBottom - BUTTON_HEIGHT * controlCount) / (controlCount - 1)));
-        int maxFirstY = backY - 10 - BUTTON_HEIGHT * controlCount - controlGap * (controlCount - 1);
-        int y = Math.max(titleBottom, Math.min(sh / 2 - 50, maxFirstY));
-
-        hypixelDupeTabButton = new GuiButton(1, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                getHypixelDupeTabText());
-        y += BUTTON_HEIGHT + controlGap;
-        hypixelDeadTabButton = new GuiButton(2, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                getHypixelDeadTabText());
-        y += BUTTON_HEIGHT + controlGap;
-        nametagsThroughChestsButton = new GuiButton(3, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                getNametagsThroughChestsText());
-        y += BUTTON_HEIGHT + controlGap;
-        thunderRenderFixButton = new GuiButton(4, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                getThunderRenderFixText());
-        y += BUTTON_HEIGHT + controlGap;
-        unbotheredTauntButton = new GuiButton(8, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                toggleText("Unbothered taunt", ConfigManager.isUnbotheredTauntEnabled()));
-        y += BUTTON_HEIGHT + controlGap;
-        forceReplayHealthTagsButton = null;
-        if (weave) {
-            forceReplayHealthTagsButton = new GuiButton(5, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                    getForceReplayHealthTagsText());
-            y += BUTTON_HEIGHT + controlGap;
-        }
-        blitzRektHitboxButton = new GuiButton(9, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT,
-                getBlitzRektHitboxText());
-        y += BUTTON_HEIGHT + controlGap;
-        blitzPregameViewButton = pregameViewAvailable
-                ? new GuiButton(10, cx - BUTTON_WIDTH / 2, y, BUTTON_WIDTH, BUTTON_HEIGHT, getBlitzPregameViewText())
-                : null;
-        backButton = new GuiButton(0, cx - BUTTON_WIDTH / 2, backY, BUTTON_WIDTH, BUTTON_HEIGHT,
-                EnumChatFormatting.GRAY + "Back");
-
+        int panelWidth = Math.min(PANEL_WIDTH, width - 24);
+        labelX = (width - panelWidth) / 2;
+        controlX = labelX + panelWidth - CONTROL_WIDTH;
         buttonList.clear();
-        buttonList.add(hypixelDupeTabButton);
-        buttonList.add(hypixelDeadTabButton);
-        buttonList.add(nametagsThroughChestsButton);
-        buttonList.add(thunderRenderFixButton);
-        buttonList.add(unbotheredTauntButton);
-        if (forceReplayHealthTagsButton != null) {
-            buttonList.add(forceReplayHealthTagsButton);
+        rows.clear();
+        scroll.cancelInteraction();
+
+        addFix(1, "Hide TAB duplicate names", GomodFixes::isHypixelTabDupeHideEnabled, GomodFixes::setHypixelTabDupeHideEnabled,
+                "Hides the extra TAB row when Hypixel lists", "the same player twice.");
+        addFix(2, "Force-clean dead players", GomodFixes::isHypixelTabQuitGhostHideEnabled, GomodFixes::setHypixelTabQuitGhostHideEnabled,
+                "Removes dead players and spectators Hypixel", "leaves on TAB and in games while you are alive.",
+                "TAB victims stay on TAB when enabled.");
+        addFix(3, "Nametags through chests", GomodFixes::isNametagThroughChestsEnabled, GomodFixes::setNametagThroughChestsEnabled,
+                "Draws player and mob nametags after tile entities", "so chests do not hide them.");
+        addFix(4, "Fix thunder render", GomodFixes::isThunderRenderFixEnabled, GomodFixes::setThunderRenderFixEnabled,
+                "Draws lightning after entities so players", "stay visible through thunder flashes.");
+        addFix(8, "Unbothered taunt", ConfigManager::isUnbotheredTauntEnabled, ConfigManager::setUnbotheredTauntEnabled,
+                "Fixes the bug where the taunt doesn't activate", "when facing other players.");
+        if (GomodFixes.isWeaveRuntime()) {
+            addFix(5, "Replay player health tags", GomodFixes::isForceReplayPlayerHealthTagsEnabled, GomodFixes::setForceReplayPlayerHealthTagsEnabled,
+                    "Shows health tags that Lunar doesn't display in replays.");
         }
-        if (blitzRektHitboxButton != null) {
-            buttonList.add(blitzRektHitboxButton);
+        addFix(9, "Blitz #rekt hitbox", GomodFixes::isBlitzRektHitboxOverlayEnabled, GomodFixes::setBlitzRektHitboxOverlayEnabled,
+                "Outlines the aiming and fishing-hook collision area of nearby #rekt holograms.",
+                "Visual only. Does not change combat behavior.");
+        if (GomodFixes.isBlitzPregameViewAvailable()) {
+            addFix(10, "Blitz pregame view", GomodFixes::isBlitzPregameViewEnabled, GomodFixes::setBlitzPregameViewEnabled,
+                    "Visually lifts supported buried Blitz pregame lobbies", "into the live game map around you.",
+                    "Use /pregameview to configure offsets, blocks, or replay testing.");
         }
-        if (blitzPregameViewButton != null) {
-            buttonList.add(blitzPregameViewButton);
-        }
+        addFix(11, 13, "Hide gift messages", ConfigManager::isHideGiftMessagesEnabled, ConfigManager::setHideGiftMessagesEnabled,
+                "Hides gift announcements for your own finds and other players' finds.");
+        addFix(12, 14, "Hide gifts in chests", ConfigManager::isHideChestGiftsEnabled, ConfigManager::setHideChestGiftsEnabled,
+                "Hides selected gift rarities in chests.",
+                ConfigManager.isHideChestGiftsBeforeLimit()
+                        ? "Also hides gifts that still give coins." : "Only after you reach the daily coin limit.");
+
+        int top = GuiHeader.standardContentTopAfterTitle(fontRendererObj);
+        int bottom = GuiHeader.contentBottomAboveBackBar(height, BUTTON_HEIGHT, 10);
+        int contentHeight = (rows.size() - 1) * ROW_SPACING + BUTTON_HEIGHT;
+        firstRowY = top + Math.max(0, (bottom - top - contentHeight) / 2);
+        scroll.updateBounds(top, firstRowY + contentHeight, top, bottom);
+        backButton = new GuiButton(0, (width - BACK_WIDTH) / 2, GuiHeader.backButtonY(height, BUTTON_HEIGHT),
+                BACK_WIDTH, BUTTON_HEIGHT, EnumChatFormatting.GRAY + "Back");
         buttonList.add(backButton);
-        contentTop = titleBottom;
-        contentBottom = backY - 12;
-        maxScroll = Math.max(0, controlCount * (BUTTON_HEIGHT + controlGap) - controlGap - (contentBottom - contentTop));
-        if (GomodSearchHighlight.matchesGui(FixesSettingsGUI.class)) {
-            int index = 0;
-            for (GuiButton b : buttonList) {
-                if (b.id == GomodSearchHighlight.getButtonId()) scroll = index * (BUTTON_HEIGHT + controlGap);
-                if (b.id != 0) index++;
+        scrollToSearchResult();
+        layoutRows();
+    }
+
+    private void addFix(int id, String label, BooleanSupplier isEnabled, Consumer<Boolean> setEnabled, String... description) {
+        addFix(id, -1, label, isEnabled, setEnabled, description);
+    }
+
+    private void addFix(int id, int settingsId, String label, BooleanSupplier isEnabled, Consumer<Boolean> setEnabled,
+                        String... description) {
+        int gap = GuiHeader.HUD_POSITION_BUTTON_PAIR_GAP_PX;
+        int toggleWidth = settingsId < 0 ? CONTROL_WIDTH : (CONTROL_WIDTH - gap) / 2;
+        GuiButton toggle = new GuiButton(id, controlX, 0, toggleWidth, BUTTON_HEIGHT, toggleText(isEnabled.getAsBoolean()));
+        buttonList.add(toggle);
+        GuiButton settings = null;
+        if (settingsId >= 0) {
+            settings = new GuiButton(settingsId, controlX + toggleWidth + gap, 0,
+                    CONTROL_WIDTH - toggleWidth - gap, BUTTON_HEIGHT, "Settings");
+            buttonList.add(settings);
+        }
+        FixRow row = new FixRow(label, toggle, settings, isEnabled, setEnabled, description);
+        rows.add(row);
+    }
+
+    private void scrollToSearchResult() {
+        if (!GomodSearchHighlight.matchesGui(FixesSettingsGUI.class)) return;
+        int target = GomodSearchHighlight.getButtonId();
+        int viewportCenter = (scroll.getVisibleTop() + scroll.getVisibleBottom()) / 2;
+        for (int i = 0; i < rows.size(); i++) {
+            FixRow row = rows.get(i);
+            if (row.toggle.id == target || (row.settings != null && row.settings.id == target)) {
+                scroll.setOffsetClamped(firstRowY + i * ROW_SPACING + BUTTON_HEIGHT / 2 - viewportCenter);
+                return;
             }
         }
-        layoutControls();
     }
 
-    private void layoutControls() {
-        scroll = Math.max(0, Math.min(maxScroll, scroll));
-        int count = buttonList.size() - 1;
-        int gap = maxScroll > 0 ? 2 : Math.min(GAP, Math.max(2,
-                (contentBottom - contentTop - count * BUTTON_HEIGHT) / Math.max(1, count - 1)));
-        int total = count * BUTTON_HEIGHT + (count - 1) * gap;
-        int y = contentTop + Math.max(0, (contentBottom - contentTop - total) / 2) - scroll;
-        for (GuiButton b : buttonList) {
-            if (b.id == 0) continue;
-            b.yPosition = y;
-            b.visible = y >= contentTop && y + BUTTON_HEIGHT <= contentBottom;
-            y += BUTTON_HEIGHT + gap;
+    private void layoutRows() {
+        int y = firstRowY - scroll.getOffset();
+        int top = scroll.getVisibleTop();
+        int bottom = scroll.getVisibleBottom();
+        for (FixRow row : rows) {
+            row.toggle.yPosition = y;
+            row.toggle.visible = GuiScrollFade.intersectsVisible(y, BUTTON_HEIGHT, top, bottom);
+            if (row.settings != null) {
+                row.settings.yPosition = y;
+                row.settings.visible = row.toggle.visible;
+            }
+            y += ROW_SPACING;
         }
-    }
-
-    @Override
-    public void handleMouseInput() throws IOException {
-        super.handleMouseInput();
-        int wheel = Mouse.getEventDWheel();
-        if (wheel != 0) { scroll += wheel > 0 ? -22 : 22; layoutControls(); }
-    }
-
-    private String toggleText(String label, boolean enabled) {
-        return EnumChatFormatting.WHITE + label + ": " + (enabled ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
     }
 
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         drawDefaultBackground();
         GuiHeader.drawTopLeft(this);
-        ScaledResolution sr = new ScaledResolution(mc);
-        String title = EnumChatFormatting.GRAY + "" + EnumChatFormatting.BOLD + "Fixes" + EnumChatFormatting.RESET;
-        GuiHeader.drawTitleCenteredWithShadow(fontRendererObj, title, sr.getScaledWidth(), GuiHeader.STANDARD_TITLE_Y, 0xFFFFFF);
-        super.drawScreen(mouseX, mouseY, partialTicks);
-        if (maxScroll > 0) {
-            int x = sr.getScaledWidth() / 2 + BUTTON_WIDTH / 2 + 6;
-            int track = contentBottom - contentTop;
-            int thumb = Math.max(12, track * track / (track + maxScroll));
-            int top = contentTop + (track - thumb) * scroll / maxScroll;
-            drawRect(x, contentTop, x + 2, contentBottom, 0x55333333);
-            drawRect(x, top, x + 2, top + thumb, 0xFF999999);
+        GuiHeader.drawTitleCenteredWithShadow(fontRendererObj, EnumChatFormatting.GRAY + "" + EnumChatFormatting.BOLD + "Fixes",
+                width, GuiHeader.STANDARD_TITLE_Y, 0xFFFFFF);
+
+        scroll.tick();
+        layoutRows();
+        int top = scroll.getVisibleTop();
+        int bottom = scroll.getVisibleBottom();
+        int offset = scroll.getOffset();
+        int maxScroll = scroll.getMaxScroll();
+        int labelWidth = controlX - labelX - 10;
+        for (FixRow row : rows) {
+            String label = row.label;
+            if (fontRendererObj.getStringWidth(label) > labelWidth) {
+                label = fontRendererObj.trimStringToWidth(label, labelWidth - fontRendererObj.getStringWidth("…")) + "…";
+            }
+            GuiScrollFade.drawLabel(fontRendererObj, label, labelX, row.toggle.yPosition, 6, BUTTON_HEIGHT,
+                    top, bottom, offset, maxScroll);
         }
+        scroll.drawFadedButtonsExcluding(mc, fontRendererObj, buttonList, mouseX, mouseY, backButton.id);
+        scroll.drawScrollbarAt(controlX + CONTROL_WIDTH + 5, mouseY);
+        backButton.drawButton(mc, mouseX, mouseY);
         GomodSearchHighlight.draw(buttonList, FixesSettingsGUI.class);
-        drawHoverTooltip(mouseX, mouseY);
+        drawRowTooltip(mouseX, mouseY);
+    }
+
+    @Override
+    public void handleMouseInput() throws IOException {
+        super.handleMouseInput();
+        scroll.handleMouseWheel();
+    }
+
+    @Override
+    public void mouseClicked(int mouseX, int mouseY, int button) throws IOException {
+        if (scroll.mouseClicked(mouseX, mouseY, button)) return;
+        if ((mouseY >= scroll.getVisibleTop() && mouseY < scroll.getVisibleBottom()) || mouseY >= backButton.yPosition) {
+            super.mouseClicked(mouseX, mouseY, button);
+        }
+    }
+
+    @Override
+    public void mouseReleased(int mouseX, int mouseY, int button) {
+        scroll.mouseReleased(button);
+        super.mouseReleased(mouseX, mouseY, button);
     }
 
     @Override
     public void actionPerformed(GuiButton button) {
-        switch (button.id) {
-            case 0:
-                if (parent instanceof MiscellaneousGUI) {
-                    ((MiscellaneousGUI) parent).refreshFixesButtonLabel();
-                }
-                mc.displayGuiScreen(parent);
-                break;
-            case 1:
-                GomodFixes.setHypixelTabDupeHideEnabled(!GomodFixes.isHypixelTabDupeHideEnabled());
-                hypixelDupeTabButton.displayString = getHypixelDupeTabText();
-                break;
-            case 2:
-                GomodFixes.setHypixelTabQuitGhostHideEnabled(!GomodFixes.isHypixelTabQuitGhostHideEnabled());
-                hypixelDeadTabButton.displayString = getHypixelDeadTabText();
-                break;
-            case 3:
-                GomodFixes.setNametagThroughChestsEnabled(!GomodFixes.isNametagThroughChestsEnabled());
-                nametagsThroughChestsButton.displayString = getNametagsThroughChestsText();
-                break;
-            case 4:
-                GomodFixes.setThunderRenderFixEnabled(!GomodFixes.isThunderRenderFixEnabled());
-                thunderRenderFixButton.displayString = getThunderRenderFixText();
-                break;
-            case 5:
-                GomodFixes.setForceReplayPlayerHealthTagsEnabled(
-                        !GomodFixes.isForceReplayPlayerHealthTagsEnabled());
-                forceReplayHealthTagsButton.displayString = getForceReplayHealthTagsText();
-                break;
-            case 8:
-                ConfigManager.setUnbotheredTauntEnabled(!ConfigManager.isUnbotheredTauntEnabled());
-                unbotheredTauntButton.displayString = toggleText("Unbothered taunt", ConfigManager.isUnbotheredTauntEnabled());
-                break;
-            case 9:
-                if (blitzRektHitboxButton != null) {
-                    GomodFixes.setBlitzRektHitboxOverlayEnabled(!GomodFixes.isBlitzRektHitboxOverlayEnabled());
-                    blitzRektHitboxButton.displayString = getBlitzRektHitboxText();
-                }
-                break;
-            case 10:
-                if (blitzPregameViewButton != null) {
-                    GomodFixes.setBlitzPregameViewEnabled(!GomodFixes.isBlitzPregameViewEnabled());
-                    blitzPregameViewButton.displayString = getBlitzPregameViewText();
-                }
-                break;
-            default:
-                break;
-        }
-    }
-
-    private String getHypixelDupeTabText() {
-        return EnumChatFormatting.WHITE + "Hide TAB duplicate names: "
-                + (GomodFixes.isHypixelTabDupeHideEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    private String getHypixelDeadTabText() {
-        return EnumChatFormatting.WHITE + "Force-clean dead players: "
-                + (GomodFixes.isHypixelTabQuitGhostHideEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    private String getNametagsThroughChestsText() {
-        return EnumChatFormatting.WHITE + "Nametags through chests: "
-                + (GomodFixes.isNametagThroughChestsEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    private String getThunderRenderFixText() {
-        return EnumChatFormatting.WHITE + "Fix thunder render: "
-                + (GomodFixes.isThunderRenderFixEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    private String getForceReplayHealthTagsText() {
-        return EnumChatFormatting.WHITE + "Force player health tags in replay: "
-                + (GomodFixes.isForceReplayPlayerHealthTagsEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    private String getBlitzRektHitboxText() {
-        return EnumChatFormatting.WHITE + "Blitz #rekt hitbox: "
-                + (GomodFixes.isBlitzRektHitboxOverlayEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    private String getBlitzPregameViewText() {
-        return EnumChatFormatting.WHITE + "Blitz pregame view: "
-                + (GomodFixes.isBlitzPregameViewEnabled()
-                ? EnumChatFormatting.GREEN + "ON" : EnumChatFormatting.RED + "OFF");
-    }
-
-    private void drawHoverTooltip(int mouseX, int mouseY) {
-        if (isMouseOver(unbotheredTauntButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY, EnumChatFormatting.AQUA + "Unbothered taunt",
-                    EnumChatFormatting.GRAY + "Fixes the bug where the taunt doesn't activate",
-                    EnumChatFormatting.GRAY + "when facing other players.");
+        if (button == backButton) {
+            if (parent instanceof MiscellaneousGUI) ((MiscellaneousGUI) parent).refreshFixesButtonLabel();
+            mc.displayGuiScreen(parent);
             return;
         }
-        if (isMouseOver(hypixelDupeTabButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Hide TAB duplicate names",
-                    EnumChatFormatting.GRAY + "Hides the extra TAB row when Hypixel lists",
-                    EnumChatFormatting.GRAY + "the same player twice.");
-            return;
-        }
-        if (isMouseOver(hypixelDeadTabButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Force-clean dead players",
-                    EnumChatFormatting.GRAY + "Removes dead/spectator players Hypixel",
-                    EnumChatFormatting.GRAY + "leaves on TAB and in games while you are alive.",
-                    EnumChatFormatting.GRAY + "TAB victims stay on TAB when enabled.");
-            return;
-        }
-        if (isMouseOver(nametagsThroughChestsButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Nametags through chests",
-                    EnumChatFormatting.GRAY + "Draws player and mob nametags after tile entities",
-                    EnumChatFormatting.GRAY + "so chests do not hide them.");
-            return;
-        }
-        if (isMouseOver(thunderRenderFixButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Fix thunder render",
-                    EnumChatFormatting.GRAY + "Draws lightning after entities so players",
-                    EnumChatFormatting.GRAY + "stay visible through thunder flashes.");
-            return;
-        }
-        if (isMouseOver(forceReplayHealthTagsButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Force player health tags in replay",
-                    EnumChatFormatting.GRAY + "Shows health tags that Lunar doesn't display in replays.");
-            return;
-        }
-        if (blitzRektHitboxButton != null && isMouseOver(blitzRektHitboxButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Blitz #rekt hitbox",
-                    EnumChatFormatting.GRAY + "Outlines the aiming and fishing-hook collision area of nearby #rekt holograms.",
-                    EnumChatFormatting.GRAY + "Visual only; it does not change combat behavior.");
-            return;
-        }
-        if (blitzPregameViewButton != null && isMouseOver(blitzPregameViewButton, mouseX, mouseY)) {
-            drawTooltip(mouseX, mouseY,
-                    EnumChatFormatting.AQUA + "Blitz pregame view",
-                    EnumChatFormatting.GRAY + "Visually lifts supported buried Blitz pregame lobbies",
-                    EnumChatFormatting.GRAY + "into the live game map around you.",
-                    EnumChatFormatting.DARK_GRAY + "Use /pregameview to configure offsets, blocks, or replay testing.");
+        for (FixRow row : rows) {
+            if (button == row.toggle) {
+                row.setEnabled.accept(!row.isEnabled.getAsBoolean());
+                button.displayString = toggleText(row.isEnabled.getAsBoolean());
+                return;
+            }
+            if (button == row.settings) {
+                mc.displayGuiScreen(new GiftSettingsGUI(this, button.id == 13));
+                return;
+            }
         }
     }
 
-    private void drawTooltip(int mouseX, int mouseY, String... lines) {
-        List<String> tooltip = Arrays.asList(lines);
-        drawHoveringText(tooltip, mouseX, Math.max(0, mouseY - 12));
+    private void drawRowTooltip(int mouseX, int mouseY) {
+        if (mouseX < labelX || mouseX >= controlX + CONTROL_WIDTH
+                || mouseY < scroll.getVisibleTop() || mouseY >= scroll.getVisibleBottom()) return;
+        for (FixRow row : rows) {
+            int y = row.toggle.yPosition;
+            if (row.toggle.visible && mouseY >= y && mouseY < y + BUTTON_HEIGHT) {
+                drawHoveringText(row.tooltip, mouseX, mouseY);
+                return;
+            }
+        }
     }
 
-    private boolean isMouseOver(GuiButton button, int mouseX, int mouseY) {
-        return button != null
-                && button.visible
-                && mouseX >= button.xPosition
-                && mouseX < button.xPosition + button.width
-                && mouseY >= button.yPosition
-                && mouseY < button.yPosition + button.height;
+    private static String toggleText(boolean enabled) {
+        return enabled ? EnumChatFormatting.GREEN + "Enabled" : EnumChatFormatting.RED + "Disabled";
     }
 
     @Override
     public boolean doesGuiPauseGame() {
         return false;
+    }
+
+    private static final class FixRow {
+        final String label;
+        final GuiButton toggle;
+        final GuiButton settings;
+        final BooleanSupplier isEnabled;
+        final Consumer<Boolean> setEnabled;
+        final List<String> tooltip;
+
+        FixRow(String label, GuiButton toggle, GuiButton settings, BooleanSupplier isEnabled,
+               Consumer<Boolean> setEnabled, String[] description) {
+            this.label = label;
+            this.toggle = toggle;
+            this.settings = settings;
+            this.isEnabled = isEnabled;
+            this.setEnabled = setEnabled;
+            this.tooltip = new ArrayList<>(description.length + 1);
+            tooltip.add(EnumChatFormatting.AQUA + label);
+            for (String line : description) tooltip.add(EnumChatFormatting.GRAY + line);
+        }
     }
 }

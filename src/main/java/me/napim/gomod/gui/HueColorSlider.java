@@ -40,7 +40,7 @@ public class HueColorSlider extends GuiButton {
     private static int perfGradCacheW;
     private static int perfGradCacheSpectrum = -1;
 
-    private final String labelPrefix;
+    private String labelPrefix;
     private final Spectrum spectrum;
     private float sliderPos;
     private int rgbOpaque;
@@ -81,6 +81,11 @@ public class HueColorSlider extends GuiButton {
     public HueColorSlider setLabelColorSupplier(IntSupplier supplier) {
         this.labelColorSupplier = supplier;
         return this;
+    }
+
+    public void setLabelPrefix(String labelPrefix) {
+        this.labelPrefix = labelPrefix == null ? "Color" : labelPrefix;
+        refreshLabel();
     }
 
     private void refreshLabel() {

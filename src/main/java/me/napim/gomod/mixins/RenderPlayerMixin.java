@@ -188,7 +188,7 @@ public class RenderPlayerMixin {
         }
         long profile = RenderProfiler.beginDeep("DeepPlayer.RenderPlayer.labelResolver");
         try {
-            String resolved = GomodPlayerNametagLabels.resolveDisplayedLabel((EntityPlayer) entity);
+            String resolved = GomodPlayerNametagLabels.resolveDisplayedLabel((EntityPlayer) entity, originalName);
             if (localDisguise) {
                 recordSelfDisguiseNametag((EntityPlayer) entity,
                         "path=shared-resolver primaryClassified=true changed="

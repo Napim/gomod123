@@ -15,7 +15,7 @@ import java.util.HashMap;
 import java.util.Arrays;
 
 public class AIChatHandler {
-    private static boolean enabled = true; // Toggle for @gostats123 functionality
+    private static boolean enabled = true; // Toggle for GoStats chat mentions
     private static boolean initialized = false;
     
     public AIChatHandler() {
@@ -36,7 +36,7 @@ public class AIChatHandler {
     }
 
     /**
-     * Toggles the @gostats123 functionality on or off.
+     * Toggles GoStats chat mentions on or off.
      * 
      * @param value True to enable, false to disable
      * @return The new state
@@ -55,7 +55,7 @@ public class AIChatHandler {
     }
     
     /**
-     * Gets the current state of the @gostats123 functionality.
+     * Gets the current state of GoStats chat mentions.
      * 
      * @return True if enabled, false if disabled
      */

@@ -303,7 +303,13 @@ public final class EnemyKitPrestigeValidator {
     private static String fetchMojangUuidNoDash(String ign) {
         if (ign == null || ign.trim().isEmpty()) return null;
         try {
-            String text = HypixelApiHelper.fetchText("https://api.mojang.com/users/profiles/minecraft/" + ign.trim());
+            String trimmed = ign.trim();
+            String text = HypixelApiHelper.fetchText(
+                    me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(trimmed));
+            if (text == null || text.trim().isEmpty()) {
+                text = HypixelApiHelper.fetchText(
+                        me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(trimmed));
+            }
             if (text == null || text.trim().isEmpty()) return null;
             JsonElement parsed = new JsonParser().parse(text);
             if (parsed != null && parsed.isJsonObject()) {

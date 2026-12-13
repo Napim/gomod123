@@ -1,12 +1,16 @@
 package me.napim.gomod.gui;
 
+import me.napim.gomod.features.HypixelNickSkinsCatalog;
+import me.napim.gomod.util.GomodPaths;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.ImageBufferDownload;
 import net.minecraft.client.renderer.ThreadDownloadImageData;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.ITextureObject;
 import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.client.resources.DefaultPlayerSkin;
 import net.minecraft.util.ResourceLocation;
 
 import javax.imageio.ImageIO;
@@ -14,6 +18,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /** Minotar-based player head (same approach as {@link TeamSpamGUI}). */
 public final class PlayerHeadTextureUtil {
@@ -163,6 +168,52 @@ public final class PlayerHeadTextureUtil {
             GlStateManager.popMatrix();
         } catch (Exception e) {
             System.err.println("[gomod] PlayerHeadTextureUtil: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Draws a 64x64 player skin's face (plus outer hat layer) directly from a {@code textures.minecraft.net}
+     * skin hash or URL, caching the downloaded PNG locally under {@code gomod123/skin_cache/hypixel_nick/}.
+     */
+    public static void drawSkinUrlHeadPreview(String hashOrUrl, int x, int y, int faceSize) {
+        try {
+            String hash = HypixelNickSkinsCatalog.extractHash(hashOrUrl).toLowerCase(Locale.ROOT);
+            if (hash.isEmpty()) {
+                drawMinotarAvatar("MHF_Steve", x, y, faceSize);
+                return;
+            }
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc == null || mc.getTextureManager() == null) {
+                return;
+            }
+            TextureManager tm = mc.getTextureManager();
+            ResourceLocation rl = new ResourceLocation("gomod123", "hypixel_nick_skin/" + hash);
+            ITextureObject tex = tm.getTexture(rl);
+            if (tex == null) {
+                File cacheDir = new File(GomodPaths.getGomod123Dir(), "skin_cache/hypixel_nick");
+                if (!cacheDir.exists()) {
+                    cacheDir.mkdirs();
+                }
+                File cacheFile = new File(cacheDir, hash + ".png");
+                String url = "http://textures.minecraft.net/texture/" + hash;
+                ThreadDownloadImageData data = new ThreadDownloadImageData(
+                        cacheFile,
+                        url,
+                        DefaultPlayerSkin.getDefaultSkinLegacy(),
+                        new ImageBufferDownload());
+                tm.loadTexture(rl, data);
+            }
+            tm.bindTexture(rl);
+            GlStateManager.pushMatrix();
+            GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+            GlStateManager.enableBlend();
+            GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0);
+            Gui.drawScaledCustomSizeModalRect(x, y, 8, 8, 8, 8, faceSize, faceSize, 64, 64);
+            Gui.drawScaledCustomSizeModalRect(x, y, 40, 8, 8, 8, faceSize, faceSize, 64, 64);
+            GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+            GlStateManager.popMatrix();
+        } catch (Throwable e) {
+            System.err.println("[gomod] PlayerHeadTextureUtil skin url preview: " + e.getMessage());
         }
     }
 }

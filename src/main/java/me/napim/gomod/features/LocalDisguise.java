@@ -334,7 +334,8 @@ public final class LocalDisguise {
     public enum NickSkinMode {
         STEVE,
         PLAYER_SKIN,
-        SKIN_FILE
+        SKIN_FILE,
+        HYPIXEL_NICK
     }
 
     /**
@@ -5562,6 +5563,16 @@ public final class LocalDisguise {
                 }
                 t.localSkinFilePath = sf.getAbsolutePath();
                 break;
+            case HYPIXEL_NICK:
+                HypixelNickSkinsCatalog.Entry hypixelEntry = HypixelNickSkinsCatalog.findByRef(skinRef);
+                if (hypixelEntry == null) {
+                    throw new Exception("Choose a Hypixel nick skin.");
+                }
+                t.skinUrl = hypixelEntry.getTextureUrl();
+                t.skinType = hypixelEntry.model;
+                t.texturesValue = hypixelEntry.getTexturesBase64();
+                t.texturesSignature = null;
+                break;
             default:
                 break;
         }
@@ -5573,7 +5584,11 @@ public final class LocalDisguise {
     }
 
     private static void verifyNickNotRegisteredWithMojang(String name) throws Exception {
-        JsonObject profile = fetchJson("https://api.mojang.com/users/profiles/minecraft/" + name, true);
+        JsonObject profile = fetchJson(
+                me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(name), true);
+        if (profile == null) {
+            profile = fetchJson(me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(name), true);
+        }
         if (profile != null && profile.has("id")) {
             String id = profile.get("id").getAsString();
             String official = profile.has("name") && !profile.get("name").isJsonNull()
@@ -5656,7 +5671,11 @@ public final class LocalDisguise {
     }
 
     private static ResolvedTarget resolveTarget(String playerName) throws Exception {
-        JsonObject mojangProfile = fetchJson("https://api.mojang.com/users/profiles/minecraft/" + playerName, true);
+        JsonObject mojangProfile = fetchJson(
+                me.napim.gomod.util.MojangProfileApi.mowojangUsernameUrl(playerName), true);
+        if (mojangProfile == null || !mojangProfile.has("id") || !mojangProfile.has("name")) {
+            mojangProfile = fetchJson(me.napim.gomod.util.MojangProfileApi.officialUsernameUrl(playerName), true);
+        }
         if (mojangProfile == null || !mojangProfile.has("id") || !mojangProfile.has("name")) {
             throw new Exception("Player not found: " + playerName);
         }
@@ -5666,7 +5685,12 @@ public final class LocalDisguise {
         target.uuidUndashed = mojangProfile.get("id").getAsString();
         target.uuid = toDashedUuid(target.uuidUndashed);
 
-        JsonObject sessionProfile = fetchJson(me.napim.gomod.util.MojangProfileApi.profileJsonUrl(target.uuidUndashed), false);
+        JsonObject sessionProfile = fetchJson(
+                me.napim.gomod.util.MojangProfileApi.mowojangSessionProfileUrl(target.uuidUndashed), false);
+        if (sessionProfile == null) {
+            sessionProfile = fetchJson(
+                    me.napim.gomod.util.MojangProfileApi.profileJsonUrl(target.uuidUndashed), false);
+        }
         if (sessionProfile == null) {
             throw new Exception("Could not fetch session profile for " + target.name);
         }
@@ -5696,7 +5720,11 @@ public final class LocalDisguise {
         populateTextureMetadata(sessionProfile, target);
         if (target.texturesValue == null || target.texturesValue.isEmpty()) {
             JsonObject fetchedSessionProfile = fetchJson(
-                    me.napim.gomod.util.MojangProfileApi.profileJsonUrl(target.uuidUndashed), false);
+                    me.napim.gomod.util.MojangProfileApi.mowojangSessionProfileUrl(target.uuidUndashed), false);
+            if (fetchedSessionProfile == null) {
+                fetchedSessionProfile = fetchJson(
+                        me.napim.gomod.util.MojangProfileApi.profileJsonUrl(target.uuidUndashed), false);
+            }
             populateTextureMetadata(fetchedSessionProfile, target);
         }
         return target;
